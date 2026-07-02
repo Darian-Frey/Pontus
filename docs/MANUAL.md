@@ -268,6 +268,9 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   - *Overview dashboard…* (Ctrl+B) — a breadth-first summary (total assets,
     up/down, new-since-baseline, most-exposed services, recent drift). Every figure
     is clickable and drills through to the matching filtered inventory view.
+  - *Time-travel…* (Ctrl+M) — a timeline slider across the store's scans; scrub
+    (or Play) to see the estate as observed at any past scan, with hosts new/changed
+    since the previous scan colour-coded.
   - *Drift / diff…* — two scans (or baseline vs now) colour-coded.
   - *Service heatmap…* (Ctrl+H) — host × open-service grid; shared exposure forms
     vertical bands.

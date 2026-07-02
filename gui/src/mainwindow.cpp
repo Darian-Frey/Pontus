@@ -6,6 +6,7 @@
 #include "netconfigdialog.h"
 #include "overviewdialog.h"
 #include "riskdialog.h"
+#include "timelinedialog.h"
 #include "scandialog.h"
 #include "topologydialog.h"
 
@@ -201,6 +202,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     QAction* overviewAct = viewMenu->addAction(QStringLiteral("&Overview dashboard…"));
     overviewAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
     connect(overviewAct, &QAction::triggered, this, &MainWindow::onOverview);
+    QAction* timelineAct = viewMenu->addAction(QStringLiteral("Time-&travel…"));
+    timelineAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+M")));
+    connect(timelineAct, &QAction::triggered, this, &MainWindow::onTimeline);
     viewMenu->addSeparator();
     QAction* diffAct = viewMenu->addAction(QStringLiteral("&Drift / diff…"));
     diffAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+D")));
@@ -423,6 +427,15 @@ void MainWindow::onOverview() {
     dialog->show();
     dialog->raise();
     dialog->activateWindow();
+}
+
+void MainWindow::onTimeline() {
+    if (!client_.isOpen()) {
+        statusBar()->showMessage(QStringLiteral("Open a database first."));
+        return;
+    }
+    TimelineDialog dialog(&client_, this);
+    dialog.exec();
 }
 
 void MainWindow::onFindings() {

@@ -34,6 +34,7 @@ private slots:
     void onTopology();
     void onRisk();
     void onOverview();
+    void onTimeline();
     void onFindings();
     void onExport();
     void onRegistry();
