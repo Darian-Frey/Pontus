@@ -9,8 +9,12 @@
 #include "topologydialog.h"
 
 #include <QAction>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QSettings>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -26,6 +30,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QMenuBar>
 #include <QPushButton>
 #include <QSortFilterProxyModel>
@@ -39,8 +44,20 @@
 #include <QVBoxLayout>
 
 namespace {
-const QStringList kColumns = {"ID",  "Anchor", "Identity", "Hostname", "Last IP", "MAC",
-                              "OS",  "Obs",    "Tags",     "Owner",    "Last seen"};
+const QStringList kColumns = {"ID",  "Anchor",   "Identity", "Hostname", "Last IP",  "MAC",
+                              "OS",  "Services", "Obs",      "Tags",     "Owner",    "Last seen"};
+
+// Built-in smart filters (F-030), always offered alongside the user's saved views.
+// Each is a plain substring matched across the inventory columns (incl. Services).
+const QList<QPair<QString, QString>> kBuiltinViews = {
+    {QStringLiteral("SSH (tcp/22)"), QStringLiteral("tcp/22")},
+    {QStringLiteral("HTTP (tcp/80)"), QStringLiteral("tcp/80")},
+    {QStringLiteral("HTTPS (tcp/443)"), QStringLiteral("tcp/443")},
+    {QStringLiteral("RDP (tcp/3389)"), QStringLiteral("tcp/3389")},
+    {QStringLiteral("SNMP (udp/161)"), QStringLiteral("udp/161")},
+    {QStringLiteral("Linux hosts"), QStringLiteral("Linux")},
+    {QStringLiteral("Windows hosts"), QStringLiteral("Windows")},
+};
 
 // Render an observation's open ports as "proto/port" tokens.
 QString portsSummary(const QJsonObject& state) {
@@ -119,6 +136,39 @@ QStandardItem* textItem(const QString& text) {
     item->setEditable(false);
     return item;
 }
+
+// Saved views (F-030) persist as a QSettings array of {name, pattern} — an array
+// (not name-keyed values) so a view name may contain any character.
+QList<QPair<QString, QString>> loadUserViews() {
+    QList<QPair<QString, QString>> views;
+    QSettings settings;
+    const int n = settings.beginReadArray(QStringLiteral("savedviews"));
+    for (int i = 0; i < n; ++i) {
+        settings.setArrayIndex(i);
+        const QString name = settings.value(QStringLiteral("name")).toString();
+        if (!name.isEmpty()) {
+            views.append({name, settings.value(QStringLiteral("pattern")).toString()});
+        }
+    }
+    settings.endArray();
+    return views;
+}
+
+void saveUserViews(const QList<QPair<QString, QString>>& views) {
+    QSettings settings;
+    settings.remove(QStringLiteral("savedviews")); // clear stale entries first
+    settings.beginWriteArray(QStringLiteral("savedviews"));
+    for (int i = 0; i < views.size(); ++i) {
+        settings.setArrayIndex(i);
+        settings.setValue(QStringLiteral("name"), views.at(i).first);
+        settings.setValue(QStringLiteral("pattern"), views.at(i).second);
+    }
+    settings.endArray();
+}
+
+// Roles carried on each combo item: the filter pattern, and the view kind.
+constexpr int kPatternRole = Qt::UserRole;
+constexpr int kKindRole = Qt::UserRole + 1;
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
@@ -169,8 +219,29 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     // Left: filter box over the asset table (the F-029 workhorse, first cut).
     filter_ = new QLineEdit;
-    filter_->setPlaceholderText(QStringLiteral("Filter assets… (identity, hostname, IP)"));
+    filter_->setPlaceholderText(QStringLiteral("Filter assets… (identity, hostname, IP, service, tag, owner)"));
     connect(filter_, &QLineEdit::textChanged, this, &MainWindow::onFilterChanged);
+
+    // Saved views / smart filters (F-030): a reusable, named filter set. Built-in
+    // views plus the user's own, persisted in QSettings across sessions.
+    views_ = new QComboBox;
+    views_->setToolTip(QStringLiteral("Saved views — apply a reusable filter"));
+    connect(views_, &QComboBox::currentIndexChanged, this, &MainWindow::onViewSelected);
+    auto* saveViewBtn = new QPushButton(QStringLiteral("Save view…"));
+    saveViewBtn->setToolTip(QStringLiteral("Save the current filter as a named view"));
+    connect(saveViewBtn, &QPushButton::clicked, this, &MainWindow::onSaveView);
+    deleteViewBtn_ = new QPushButton(QStringLiteral("Delete"));
+    deleteViewBtn_->setToolTip(QStringLiteral("Delete the selected saved view"));
+    deleteViewBtn_->setEnabled(false);
+    connect(deleteViewBtn_, &QPushButton::clicked, this, &MainWindow::onDeleteView);
+    auto* viewsRow = new QWidget;
+    auto* viewsLayout = new QHBoxLayout(viewsRow);
+    viewsLayout->setContentsMargins(0, 0, 0, 0);
+    viewsLayout->addWidget(new QLabel(QStringLiteral("View:")));
+    viewsLayout->addWidget(views_, 1);
+    viewsLayout->addWidget(saveViewBtn);
+    viewsLayout->addWidget(deleteViewBtn_);
+    reloadViews();
 
     model_ = new QStandardItemModel(this);
     model_->setHorizontalHeaderLabels(kColumns);
@@ -192,6 +263,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* leftBox = new QWidget;
     auto* leftLayout = new QVBoxLayout(leftBox);
     leftLayout->setContentsMargins(0, 0, 0, 0);
+    leftLayout->addWidget(viewsRow);
     leftLayout->addWidget(filter_);
     leftLayout->addWidget(table_);
 
@@ -444,6 +516,91 @@ QString MainWindow::findPontusCli() const {
 
 void MainWindow::onFilterChanged(const QString& text) {
     proxy_->setFilterFixedString(text);
+    // If the user is typing (rather than applying a view), the filter is no longer
+    // a named view — reset the combo to "All assets" without re-triggering a filter.
+    if (!applyingView_ && views_ && views_->currentIndex() != 0) {
+        const QSignalBlocker block(views_);
+        views_->setCurrentIndex(0);
+        if (deleteViewBtn_) {
+            deleteViewBtn_->setEnabled(false);
+        }
+    }
+}
+
+void MainWindow::reloadViews() {
+    const QSignalBlocker block(views_);
+    views_->clear();
+    views_->addItem(QStringLiteral("All assets"));
+    views_->setItemData(0, QString(), kPatternRole);
+    views_->setItemData(0, QStringLiteral("all"), kKindRole);
+    for (const auto& v : kBuiltinViews) {
+        views_->addItem(v.first);
+        const int i = views_->count() - 1;
+        views_->setItemData(i, v.second, kPatternRole);
+        views_->setItemData(i, QStringLiteral("builtin"), kKindRole);
+    }
+    for (const auto& v : loadUserViews()) {
+        views_->addItem(v.first);
+        const int i = views_->count() - 1;
+        views_->setItemData(i, v.second, kPatternRole);
+        views_->setItemData(i, QStringLiteral("user"), kKindRole);
+    }
+    views_->setCurrentIndex(0);
+}
+
+void MainWindow::onViewSelected(int index) {
+    if (index < 0) {
+        return;
+    }
+    const QString kind = views_->itemData(index, kKindRole).toString();
+    deleteViewBtn_->setEnabled(kind == QStringLiteral("user"));
+    // Apply the view's pattern to the filter box (guarded so onFilterChanged does
+    // not immediately reset the combo back to "All assets").
+    applyingView_ = true;
+    filter_->setText(views_->itemData(index, kPatternRole).toString());
+    applyingView_ = false;
+}
+
+void MainWindow::onSaveView() {
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Save view"),
+                                               QStringLiteral("Name for this filter:"),
+                                               QLineEdit::Normal, QString(), &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+    QList<QPair<QString, QString>> views = loadUserViews();
+    // Replace an existing view of the same name, else append.
+    bool replaced = false;
+    for (auto& v : views) {
+        if (v.first == name) {
+            v.second = filter_->text();
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced) {
+        views.append({name, filter_->text()});
+    }
+    saveUserViews(views);
+    reloadViews();
+    views_->setCurrentText(name); // triggers onViewSelected → applies + enables Delete
+    statusBar()->showMessage(QStringLiteral("Saved view \"%1\"").arg(name));
+}
+
+void MainWindow::onDeleteView() {
+    const int index = views_->currentIndex();
+    if (index < 0 || views_->itemData(index, kKindRole).toString() != QStringLiteral("user")) {
+        return;
+    }
+    const QString name = views_->currentText();
+    QList<QPair<QString, QString>> views = loadUserViews();
+    views.removeIf([&name](const QPair<QString, QString>& v) { return v.first == name; });
+    saveUserViews(views);
+    reloadViews();
+    views_->setCurrentIndex(0); // back to "All assets" (clears the filter)
+    statusBar()->showMessage(QStringLiteral("Deleted view \"%1\"").arg(name));
 }
 
 void MainWindow::reload() {
@@ -477,6 +634,11 @@ void MainWindow::reload() {
         row << textItem(orDash(a.value("last_ip")));
         row << textItem(orDash(a.value("mac")));
         row << textItem(orDash(a.value("os")));
+        QStringList services;
+        for (const QJsonValue& s : a.value("services").toArray()) {
+            services << s.toString();
+        }
+        row << textItem(services.isEmpty() ? QStringLiteral("-") : services.join(QStringLiteral(", ")));
         row << numericItem(a.value("observations").toInt());
         QStringList tags;
         for (const QJsonValue& t : a.value("tags").toArray()) {

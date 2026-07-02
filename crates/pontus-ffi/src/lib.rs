@@ -390,11 +390,21 @@ mod tests {
             ip: Some("192.168.1.5".parse().unwrap()),
             ..Default::default()
         };
+        let open_ssh = ObservationState {
+            up: true,
+            open_ports: vec![pontus_core::PortObservation {
+                port: 22,
+                proto: "tcp".to_string(),
+                service: Some("ssh".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
         let s1 = store.begin_scan("192.168.1.0/24", "192.168.1.0/24", None).unwrap();
-        store.record(&sig, s1, &ObservationState { up: true, ..Default::default() }).unwrap();
+        store.record(&sig, s1, &open_ssh).unwrap();
         store.finish_scan(s1).unwrap();
         let s2 = store.begin_scan("192.168.1.0/24", "192.168.1.0/24", None).unwrap();
-        store.record(&sig, s2, &ObservationState { up: true, ..Default::default() }).unwrap();
+        store.record(&sig, s2, &open_ssh).unwrap();
         store.finish_scan(s2).unwrap();
         // A topology edge for scan 1 (F-009).
         store.record_edge(s1, "192.168.1.50", "192.168.1.5").unwrap();
@@ -479,6 +489,8 @@ mod tests {
 
         let assets = read_and_free(unsafe { pontus_assets_json(handle) });
         assert!(assets.contains("aa:bb:cc:dd:ee:ff"), "asset identity in JSON: {assets}");
+        // The latest observation's open ports surface as Services tokens (F-030).
+        assert!(assets.contains("tcp/22 ssh"), "services on summary: {assets}");
 
         let scans = read_and_free(unsafe { pontus_scans_json(handle, 10) });
         assert!(scans.contains("192.168.1.0/24"));

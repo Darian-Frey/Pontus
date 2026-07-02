@@ -297,6 +297,11 @@ pub struct AssetSummary {
     pub owner: Option<String>,
     /// Operator-set free-text note (F-032), if any.
     pub note: Option<String>,
+    /// The latest observation's open ports rendered as `proto/port[ service]`
+    /// tokens (F-029/F-030) — shown as a Services column and matched by the
+    /// inventory filter / saved views. Empty if the host has no recorded ports.
+    #[serde(default)]
+    pub services: Vec<String>,
 }
 
 /// Split a comma-separated tag string into trimmed, non-empty tags (F-032).
@@ -313,6 +318,23 @@ fn normalise_tags(tags: &[String]) -> Vec<String> {
         .filter(|t| !t.is_empty())
         .filter(|t| seen.insert(t.to_lowercase()))
         .map(str::to_string)
+        .collect()
+}
+
+/// Render an observation `state` JSON blob's open ports as `proto/port[ service]`
+/// tokens for the inventory Services column and its filter (F-029/F-030). A blob
+/// that doesn't parse (or has no ports) yields an empty list.
+fn render_services(state_json: &str) -> Vec<String> {
+    let Ok(state) = serde_json::from_str::<crate::ObservationState>(state_json) else {
+        return Vec::new();
+    };
+    state
+        .open_ports
+        .iter()
+        .map(|p| match &p.service {
+            Some(svc) if !svc.is_empty() => format!("{}/{} {}", p.proto, p.port, svc),
+            _ => format!("{}/{}", p.proto, p.port),
+        })
         .collect()
 }
 
@@ -395,7 +417,9 @@ impl Store {
                     (SELECT COUNT(*) FROM observations o WHERE o.asset_id = a.id),
                     (SELECT json_extract(o.state, '$.os_guess') FROM observations o
                      WHERE o.asset_id = a.id ORDER BY o.observed_at DESC, o.id DESC LIMIT 1),
-                    a.mac, n.tags, n.owner, n.note
+                    a.mac, n.tags, n.owner, n.note,
+                    (SELECT o.state FROM observations o
+                     WHERE o.asset_id = a.id ORDER BY o.observed_at DESC, o.id DESC LIMIT 1)
              FROM assets a
              LEFT JOIN annotations n ON n.asset_id = a.id
              ORDER BY a.last_seen DESC, a.id ASC",
@@ -404,6 +428,7 @@ impl Store {
             let tags: Option<String> = r.get(9)?;
             let owner: Option<String> = r.get(10)?;
             let note: Option<String> = r.get(11)?;
+            let latest_state: Option<String> = r.get(12)?;
             Ok(AssetSummary {
                 id: r.get(0)?,
                 identity_kind: r.get(1)?,
@@ -417,6 +442,7 @@ impl Store {
                 tags: split_tags(tags.as_deref().unwrap_or("")),
                 owner: owner.filter(|s| !s.is_empty()),
                 note: note.filter(|s| !s.is_empty()),
+                services: latest_state.as_deref().map(render_services).unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
