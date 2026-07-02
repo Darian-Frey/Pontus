@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "diffdialog.h"
 #include "findingsdialog.h"
+#include "registrydialog.h"
 #include "heatmapdialog.h"
 #include "netconfigdialog.h"
 #include "riskdialog.h"
@@ -160,6 +161,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     QAction* netCfgAct = viewMenu->addAction(QStringLiteral("&Local network config…"));
     netCfgAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
     connect(netCfgAct, &QAction::triggered, this, &MainWindow::onNetConfig);
+    QAction* registryAct = viewMenu->addAction(QStringLiteral("&Plugin registry…"));
+    connect(registryAct, &QAction::triggered, this, &MainWindow::onRegistry);
 
     // Left: filter box over the asset table (the F-029 workhorse, first cut).
     filter_ = new QLineEdit;
@@ -383,6 +386,12 @@ void MainWindow::onNetConfig() {
     // Local config is "self" info — no store needed, so this works without an
     // open database.
     NetConfigDialog dialog(&client_, this);
+    dialog.exec();
+}
+
+void MainWindow::onRegistry() {
+    // The registry is fetched + verified over the network — no store needed.
+    RegistryDialog dialog(&client_, this);
     dialog.exec();
 }
 

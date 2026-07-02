@@ -32,6 +32,13 @@ public:
     QJsonArray findings(long long scanId);
     // Render a scan as a report ("html"/"json"/"sarif"/"csv"); empty on failure.
     QString exportScan(long long scanId, const QString& format);
+    // Fetch + verify a plugin registry's index; empty array if it can't be
+    // fetched/verified. Needs no open store.
+    QJsonArray registryIndex(const QString& registry, const QString& pubkey);
+    // Install a plugin from a registry (verifying its signature); returns the
+    // installed path, or empty on failure. Needs no open store.
+    QString registryInstall(const QString& registry, const QString& name,
+                            const QString& pubkey, const QString& dir);
     // The local machine's network configuration; needs no open store.
     QJsonObject localConfig();
 

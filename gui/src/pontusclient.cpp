@@ -92,6 +92,28 @@ QString PontusClient::exportScan(long long scanId, const QString& format) {
     return text;
 }
 
+QJsonArray PontusClient::registryIndex(const QString& registry, const QString& pubkey) {
+    // Registry endpoints need no open store; they fetch + verify over the network.
+    const QByteArray r = registry.toUtf8();
+    const QByteArray p = pubkey.toUtf8();
+    return parseAndFree(pontus_registry_index_json(r.constData(), p.constData(), 8000));
+}
+
+QString PontusClient::registryInstall(const QString& registry, const QString& name,
+                                      const QString& pubkey, const QString& dir) {
+    const QByteArray r = registry.toUtf8();
+    const QByteArray n = name.toUtf8();
+    const QByteArray p = pubkey.toUtf8();
+    const QByteArray d = dir.toUtf8();
+    char* out = pontus_registry_install(r.constData(), n.constData(), p.constData(), d.constData(), 30000);
+    if (!out) {
+        return {};
+    }
+    const QString path = QString::fromUtf8(out);
+    pontus_string_free(out);
+    return path;
+}
+
 QJsonObject PontusClient::localConfig() {
     char* json = pontus_local_config_json(); // no handle — it queries this machine
     if (!json) {

@@ -33,6 +33,7 @@ private slots:
     void onRisk();
     void onFindings();
     void onExport();
+    void onRegistry();
     void onNetConfig();
     void onFilterChanged(const QString& text);
     void onSelectionChanged();
