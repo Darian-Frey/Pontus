@@ -129,13 +129,19 @@ built-in signature sets) tune the pass.
 ### 3.2 Inventory & drift — `assets`, `diff`
 
 ```bash
-pontus-cli assets                       # list all assets (identity, IP, MAC, OS, obs count)
+pontus-cli assets                       # list all assets (identity, IP, MAC, OS, tags, owner)
 pontus-cli diff [--from N] [--to N] [--all]
+pontus-cli annotate <asset> [--tags a,b] [--owner X] [--note "…"] [--clear]
 ```
 
 `diff` compares two scans by `asset_id` — opened/closed ports, new/vanished hosts,
 address moves. Defaults compare the two most recent scans; `--all` also lists
 unchanged hosts.
+
+`annotate` sets your own **tags, owner and note** on a durable asset (fields merge
+independently; the bare form prints the current annotation, `--clear` removes it).
+These are your metadata — kept off the append-only observation path, so they
+survive rescans and restarts — and are shown and filterable in the inventory.
 
 ### 3.3 Vulnerability intelligence — `intel`, `risk`, `findings`
 
@@ -237,11 +243,12 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
 ### Layout
 
 - **Inventory table** — one row per asset: ID, anchor tier, identity, hostname,
-  last IP, MAC, OS, observation count, last-seen. Filter box at the top searches
-  identity/hostname/IP.
-- **Detail pane** — the selected asset's identity, its MAC, the full observation
-  history (per scan: IP, up/down, OS, open ports), and a **Deep inspection** panel
-  showing the latest observation's TLS/web-tech findings.
+  last IP, MAC, OS, observation count, tags, owner, last-seen. Filter box at the
+  top searches every column (so you can filter by tag or owner too).
+- **Detail pane** — the selected asset's identity, its MAC, an **Annotations**
+  editor (tags/owner/note + Save — F-032), the full observation history (per scan:
+  IP, up/down, OS, open ports), and a **Deep inspection** panel showing the latest
+  observation's TLS/web-tech findings.
 
 ### Menus
 

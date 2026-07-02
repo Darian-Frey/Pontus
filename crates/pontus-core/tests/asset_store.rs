@@ -254,3 +254,48 @@ fn risk_ranked_carries_version_matched_flag() {
     assert!(!find("CVE-2009-3555").version_matched, "version-less flagged");
     assert!(find("CVE-2023-44487").version_matched, "precise flagged");
 }
+
+#[test]
+fn annotations_persist_normalise_and_surface_on_the_summary() {
+    // F-032: tags/note/owner attach to a durable asset, survive rescans, and
+    // travel on the AssetSummary the inventory reads.
+    let store = Store::open_in_memory().unwrap();
+    let s1 = store.begin_scan("n", "s", None).unwrap();
+    let a = store.record(&sig(Some("aa:bb:cc:dd:ee:ff"), "192.168.1.10"), s1, &up()).unwrap();
+    store.finish_scan(s1).unwrap();
+
+    // No annotation yet.
+    assert!(store.annotation_for_asset(a).unwrap().is_none());
+
+    // Set one; tags are trimmed, de-duplicated (case-insensitively) and order-kept.
+    store
+        .set_annotation(
+            a,
+            &["prod".into(), " prod ".into(), "PROD".into(), "critical".into(), "".into()],
+            "patch window Sundays",
+            "netops",
+        )
+        .unwrap();
+    let ann = store.annotation_for_asset(a).unwrap().unwrap();
+    assert_eq!(ann.tags, vec!["prod", "critical"], "trimmed + deduped");
+    assert_eq!(ann.owner, "netops");
+    assert_eq!(ann.note, "patch window Sundays");
+
+    // It rides the summary and survives a later scan of the same asset (D-007:
+    // annotations are off the append-only path, so a rescan doesn't touch them).
+    let s2 = store.begin_scan("n", "s", None).unwrap();
+    store.record(&sig(Some("aa:bb:cc:dd:ee:ff"), "192.168.1.10"), s2, &up()).unwrap();
+    store.finish_scan(s2).unwrap();
+    let summary = store.list_assets().unwrap();
+    let row = summary.iter().find(|r| r.id == a).unwrap();
+    assert_eq!(row.tags, vec!["prod", "critical"]);
+    assert_eq!(row.owner.as_deref(), Some("netops"));
+    assert_eq!(row.note.as_deref(), Some("patch window Sundays"));
+
+    // Clearing all fields removes the row (and the summary reflects it).
+    store.set_annotation(a, &[], "", "").unwrap();
+    assert!(store.annotation_for_asset(a).unwrap().is_none());
+    let cleared = store.list_assets().unwrap();
+    let row = cleared.iter().find(|r| r.id == a).unwrap();
+    assert!(row.tags.is_empty() && row.owner.is_none() && row.note.is_none());
+}

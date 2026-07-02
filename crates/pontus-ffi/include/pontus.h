@@ -77,6 +77,16 @@ char *pontus_registry_install(const char *registry, const char *name,
  * ports). Needs no handle — it queries the host Pontus runs on. Caller frees. */
 char *pontus_local_config_json(void);
 
+/* Set an asset's annotation (F-032): tags is a comma-separated list, plus a note
+ * and owner. Empty fields clear; all-empty removes the annotation. NULL is treated
+ * as empty. Returns true on success. */
+bool pontus_set_annotation(PontusHandle *handle, long long asset_id,
+                           const char *tags, const char *note, const char *owner);
+
+/* JSON of an asset's annotation ({tags, note, owner, updated_at}) or the literal
+ * "null" if none is set. Caller frees. */
+char *pontus_annotation_json(PontusHandle *handle, long long asset_id);
+
 /* Designate a scan as the baseline to diff against. Returns true on success. */
 bool pontus_set_baseline(PontusHandle *handle, long long scan_id);
 

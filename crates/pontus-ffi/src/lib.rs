@@ -280,6 +280,51 @@ pub unsafe extern "C" fn pontus_baseline(handle: *mut PontusHandle) -> i64 {
     handle.store.baseline().ok().flatten().unwrap_or(-1)
 }
 
+/// Set an asset's annotation (F-032): `tags` is a comma-separated list, plus a
+/// free-text `note` and `owner`. Empty strings clear those fields (all-empty
+/// removes the annotation). Returns true on success. Like the baseline write, this
+/// is operator metadata on the GUI's own store — not a scan (D-008).
+///
+/// # Safety
+/// `handle` must be valid (from [`pontus_open`]); `tags`/`note`/`owner` must be
+/// valid C strings (null is treated as empty).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_set_annotation(
+    handle: *mut PontusHandle,
+    asset_id: i64,
+    tags: *const c_char,
+    note: *const c_char,
+    owner: *const c_char,
+) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    let handle = unsafe { &*handle };
+    let (tags, note, owner) = unsafe { (cstr(tags), cstr(note), cstr(owner)) };
+    let tags: Vec<String> = tags
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    handle
+        .store
+        .set_annotation(asset_id, &tags, &note.unwrap_or_default(), &owner.unwrap_or_default())
+        .is_ok()
+}
+
+/// JSON of an asset's annotation (F-032): `{"asset_id":…,"tags":[…],"note":…,
+/// "owner":…,"updated_at":…}`, or `null` if none is set. Caller frees.
+///
+/// # Safety
+/// `handle` must be a valid handle from [`pontus_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_annotation_json(handle: *mut PontusHandle, asset_id: i64) -> *mut c_char {
+    with_handle(handle, |h| {
+        serde_json::to_string(&h.store.annotation_for_asset(asset_id).ok()?).ok()
+    })
+}
+
 /// JSON of the local machine's own network configuration (F-036): interfaces
 /// (IP/MAC/netmask) and listening ports. Needs no handle — it queries the host
 /// Pontus runs on, not the store.
@@ -480,6 +525,21 @@ mod tests {
         assert_eq!(unsafe { pontus_baseline(handle) }, -1, "no baseline initially");
         assert!(unsafe { pontus_set_baseline(handle, 1) });
         assert_eq!(unsafe { pontus_baseline(handle) }, 1);
+
+        // Annotation write/read round-trip (F-032).
+        assert_eq!(read_and_free(unsafe { pontus_annotation_json(handle, 1) }), "null",
+                   "no annotation initially");
+        let tags = CString::new("prod, prod ,critical").unwrap();
+        let note = CString::new("patch Sundays").unwrap();
+        let owner = CString::new("netops").unwrap();
+        assert!(unsafe { pontus_set_annotation(handle, 1, tags.as_ptr(), note.as_ptr(), owner.as_ptr()) });
+        let ann = read_and_free(unsafe { pontus_annotation_json(handle, 1) });
+        assert!(ann.contains("\"prod\"") && ann.contains("\"critical\"") && ann.contains("netops"),
+                "annotation JSON: {ann}");
+        // The annotation rides the asset summary too.
+        let assets2 = read_and_free(unsafe { pontus_assets_json(handle) });
+        assert!(assets2.contains("netops") && assets2.contains("patch Sundays"),
+                "annotation on summary: {assets2}");
 
         unsafe { pontus_close(handle) };
         let _ = std::fs::remove_file(&path);

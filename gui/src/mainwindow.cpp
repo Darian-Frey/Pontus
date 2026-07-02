@@ -25,7 +25,9 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QFormLayout>
 #include <QMenuBar>
+#include <QPushButton>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStandardItemModel>
@@ -37,7 +39,8 @@
 #include <QVBoxLayout>
 
 namespace {
-const QStringList kColumns = {"ID", "Anchor", "Identity", "Hostname", "Last IP", "MAC", "OS", "Obs", "Last seen"};
+const QStringList kColumns = {"ID",  "Anchor", "Identity", "Hostname", "Last IP", "MAC",
+                              "OS",  "Obs",    "Tags",     "Owner",    "Last seen"};
 
 // Render an observation's open ports as "proto/port" tokens.
 QString portsSummary(const QJsonObject& state) {
@@ -211,10 +214,34 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     inspection_->setPlaceholderText(
         QStringLiteral("TLS / web findings for the latest observation (scan with --inspect)"));
 
+    // Annotation editor (F-032): tags/owner/note on the durable asset. Disabled
+    // until an asset is selected.
+    tagsEdit_ = new QLineEdit;
+    tagsEdit_->setPlaceholderText(QStringLiteral("comma-separated tags"));
+    ownerEdit_ = new QLineEdit;
+    ownerEdit_->setPlaceholderText(QStringLiteral("owner"));
+    noteEdit_ = new QLineEdit;
+    noteEdit_->setPlaceholderText(QStringLiteral("note"));
+    saveAnnBtn_ = new QPushButton(QStringLiteral("Save"));
+    connect(saveAnnBtn_, &QPushButton::clicked, this, &MainWindow::onSaveAnnotation);
+    auto* annForm = new QFormLayout;
+    annForm->setContentsMargins(0, 0, 0, 0);
+    annForm->addRow(QStringLiteral("Tags"), tagsEdit_);
+    annForm->addRow(QStringLiteral("Owner"), ownerEdit_);
+    annForm->addRow(QStringLiteral("Note"), noteEdit_);
+    annForm->addRow(QString(), saveAnnBtn_);
+    auto* annBox = new QGroupBox(QStringLiteral("Annotations"));
+    annBox->setLayout(annForm);
+    for (QWidget* w : {static_cast<QWidget*>(tagsEdit_), static_cast<QWidget*>(ownerEdit_),
+                       static_cast<QWidget*>(noteEdit_), static_cast<QWidget*>(saveAnnBtn_)}) {
+        w->setEnabled(false);
+    }
+
     auto* rightBox = new QGroupBox(QStringLiteral("Asset detail"));
     auto* rightLayout = new QVBoxLayout(rightBox);
     rightLayout->addWidget(detailHeader_);
     rightLayout->addWidget(macLabel_);
+    rightLayout->addWidget(annBox);
     rightLayout->addWidget(history_, 3);
     rightLayout->addWidget(new QLabel(QStringLiteral("Deep inspection (latest)")));
     rightLayout->addWidget(inspection_, 1);
@@ -425,6 +452,20 @@ void MainWindow::reload() {
     detailHeader_->setText(QStringLiteral("Select an asset"));
     macLabel_->clear();
 
+    // Reset the annotation editor until an asset is (re)selected.
+    currentAsset_ = -1;
+    for (QLineEdit* e : {tagsEdit_, ownerEdit_, noteEdit_}) {
+        if (e) {
+            e->clear();
+        }
+    }
+    for (QWidget* w : {static_cast<QWidget*>(tagsEdit_), static_cast<QWidget*>(ownerEdit_),
+                       static_cast<QWidget*>(noteEdit_), static_cast<QWidget*>(saveAnnBtn_)}) {
+        if (w) {
+            w->setEnabled(false);
+        }
+    }
+
     const QJsonArray assets = client_.assets();
     for (const QJsonValue& v : assets) {
         const QJsonObject a = v.toObject();
@@ -437,6 +478,12 @@ void MainWindow::reload() {
         row << textItem(orDash(a.value("mac")));
         row << textItem(orDash(a.value("os")));
         row << numericItem(a.value("observations").toInt());
+        QStringList tags;
+        for (const QJsonValue& t : a.value("tags").toArray()) {
+            tags << t.toString();
+        }
+        row << textItem(tags.isEmpty() ? QStringLiteral("-") : tags.join(QStringLiteral(", ")));
+        row << textItem(orDash(a.value("owner")));
         row << textItem(a.value("last_seen").toString());
         model_->appendRow(row);
     }
@@ -458,10 +505,47 @@ void MainWindow::onSelectionChanged() {
     showHistory(id, identity, mac);
 }
 
+void MainWindow::onSaveAnnotation() {
+    if (currentAsset_ < 0 || !client_.isOpen()) {
+        return;
+    }
+    const long long asset = currentAsset_;
+    if (!client_.setAnnotation(asset, tagsEdit_->text(), noteEdit_->text(), ownerEdit_->text())) {
+        statusBar()->showMessage(QStringLiteral("Failed to save annotation for asset %1").arg(asset));
+        return;
+    }
+    // Refresh the inventory so the Tags/Owner columns reflect the edit, then
+    // reselect the same asset to keep the detail pane in place.
+    reload();
+    for (int r = 0; r < proxy_->rowCount(); ++r) {
+        const QModelIndex idx = proxy_->index(r, 0);
+        if (model_->item(proxy_->mapToSource(idx).row(), 0)->data(Qt::DisplayRole).toLongLong() == asset) {
+            table_->selectRow(r);
+            break;
+        }
+    }
+    statusBar()->showMessage(QStringLiteral("Saved annotation for asset %1").arg(asset));
+}
+
 void MainWindow::showHistory(long long assetId, const QString& identity, const QString& mac) {
     detailHeader_->setText(QStringLiteral("Asset %1 — %2").arg(assetId).arg(identity));
     const bool haveMac = !mac.isEmpty() && mac != QStringLiteral("-");
     macLabel_->setText(QStringLiteral("MAC: %1").arg(haveMac ? mac : QStringLiteral("— (no MAC learned)")));
+
+    // Load the annotation (F-032) into the now-enabled editor.
+    currentAsset_ = assetId;
+    const QJsonObject ann = client_.annotation(assetId);
+    QStringList tags;
+    for (const QJsonValue& t : ann.value("tags").toArray()) {
+        tags << t.toString();
+    }
+    tagsEdit_->setText(tags.join(QStringLiteral(", ")));
+    ownerEdit_->setText(ann.value("owner").toString());
+    noteEdit_->setText(ann.value("note").toString());
+    for (QWidget* w : {static_cast<QWidget*>(tagsEdit_), static_cast<QWidget*>(ownerEdit_),
+                       static_cast<QWidget*>(noteEdit_), static_cast<QWidget*>(saveAnnBtn_)}) {
+        w->setEnabled(true);
+    }
     const QJsonArray history = client_.assetHistory(assetId);
     history_->setRowCount(history.size());
     for (int i = 0; i < history.size(); ++i) {

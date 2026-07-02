@@ -130,6 +130,18 @@ CREATE TABLE IF NOT EXISTS enrichment (
     cloud      TEXT,
     updated_at TEXT NOT NULL
 );
+
+-- Single-user annotations on a durable asset (F-032): free-text tags, a note and
+-- an owner. Distinct from observations — these are the operator's own metadata,
+-- not something a scan observed, so they live off the append-only path and survive
+-- rescans/restarts. One row per asset (the latest edit).
+CREATE TABLE IF NOT EXISTS annotations (
+    asset_id   INTEGER PRIMARY KEY REFERENCES assets(id),
+    tags       TEXT NOT NULL DEFAULT '',   -- comma-separated, normalised on write
+    note       TEXT NOT NULL DEFAULT '',
+    owner      TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 "#;
 
 /// A scan's audit record, for listing and diff headers.
@@ -230,6 +242,18 @@ pub struct StoredEnrichment {
     pub updated_at: String,
 }
 
+/// A single-user annotation on an asset (F-032): tags, a free-text note and an
+/// owner. `tags` is the split, trimmed, non-empty set (the store keeps them
+/// comma-separated on disk).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StoredAnnotation {
+    pub asset_id: i64,
+    pub tags: Vec<String>,
+    pub note: String,
+    pub owner: String,
+    pub updated_at: String,
+}
+
 /// One observation in an asset's history, for the GUI detail pane.
 #[derive(Debug, Clone, Serialize)]
 pub struct AssetObservation {
@@ -265,6 +289,31 @@ pub struct AssetSummary {
     pub os: Option<String>,
     /// The asset's MAC, if one has ever been learned (None for IP-only hosts).
     pub mac: Option<String>,
+    /// Operator-set tags (F-032), empty if none — carried on the summary so the
+    /// inventory can display and filter on them without a second query.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Operator-set owner (F-032), if any.
+    pub owner: Option<String>,
+    /// Operator-set free-text note (F-032), if any.
+    pub note: Option<String>,
+}
+
+/// Split a comma-separated tag string into trimmed, non-empty tags (F-032).
+fn split_tags(s: &str) -> Vec<String> {
+    s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+}
+
+/// Normalise a tag list: trim each, drop empties, de-duplicate case-insensitively
+/// (keeping first occurrence), preserving order (F-032).
+fn normalise_tags(tags: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    tags.iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .filter(|t| seen.insert(t.to_lowercase()))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Handle to the Pontus store.
@@ -346,11 +395,15 @@ impl Store {
                     (SELECT COUNT(*) FROM observations o WHERE o.asset_id = a.id),
                     (SELECT json_extract(o.state, '$.os_guess') FROM observations o
                      WHERE o.asset_id = a.id ORDER BY o.observed_at DESC, o.id DESC LIMIT 1),
-                    a.mac
+                    a.mac, n.tags, n.owner, n.note
              FROM assets a
+             LEFT JOIN annotations n ON n.asset_id = a.id
              ORDER BY a.last_seen DESC, a.id ASC",
         )?;
         let rows = stmt.query_map([], |r| {
+            let tags: Option<String> = r.get(9)?;
+            let owner: Option<String> = r.get(10)?;
+            let note: Option<String> = r.get(11)?;
             Ok(AssetSummary {
                 id: r.get(0)?,
                 identity_kind: r.get(1)?,
@@ -361,6 +414,9 @@ impl Store {
                 observations: r.get(6)?,
                 os: r.get(7)?,
                 mac: r.get(8)?,
+                tags: split_tags(tags.as_deref().unwrap_or("")),
+                owner: owner.filter(|s| !s.is_empty()),
+                note: note.filter(|s| !s.is_empty()),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -568,6 +624,48 @@ impl Store {
                         country: r.get(4)?,
                         cloud: r.get(5)?,
                         updated_at: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Set (or replace) an asset's annotation (F-032): tags, note and owner. Tags
+    /// are normalised — trimmed, de-duplicated, empties dropped — and stored
+    /// comma-separated. Writing all-empty values clears the annotation row.
+    pub fn set_annotation(&self, asset_id: i64, tags: &[String], note: &str, owner: &str) -> Result<()> {
+        let normalised = normalise_tags(tags);
+        let note = note.trim();
+        let owner = owner.trim();
+        if normalised.is_empty() && note.is_empty() && owner.is_empty() {
+            self.conn
+                .execute("DELETE FROM annotations WHERE asset_id = ?1", params![asset_id])?;
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT OR REPLACE INTO annotations (asset_id, tags, note, owner, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![asset_id, normalised.join(","), note, owner, now],
+        )?;
+        Ok(())
+    }
+
+    /// An asset's annotation, if one has been set (F-032).
+    pub fn annotation_for_asset(&self, asset_id: i64) -> Result<Option<StoredAnnotation>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT asset_id, tags, note, owner, updated_at FROM annotations WHERE asset_id = ?1",
+                params![asset_id],
+                |r| {
+                    let tags: String = r.get(1)?;
+                    Ok(StoredAnnotation {
+                        asset_id: r.get(0)?,
+                        tags: split_tags(&tags),
+                        note: r.get(2)?,
+                        owner: r.get(3)?,
+                        updated_at: r.get(4)?,
                     })
                 },
             )

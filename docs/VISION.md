@@ -201,8 +201,8 @@ Named, reusable filter sets layered on F-029 — e.g. "port 22 open", "new since
 A breadth-first summary home: total assets, up/down, new-since-baseline, most-exposed services, recent drift. **Acceptance:** the dashboard reflects the current store and each figure drills through to the corresponding filtered inventory view.
 
 ### F-032 Asset tags, notes & ownership
-**Priority:** Should · **Status:** Not started
-Single-user annotations — tags, free-text notes and an owner — attached to durable assets (distinct from the multi-user/RBAC candidate below). **Acceptance:** a tag/note/owner set on an asset persists across scans and restarts and is filterable.
+**Priority:** Should · **Status:** Done (core + CLI + FFI + GUI)
+Single-user annotations — tags, free-text notes and an owner — attached to durable assets (distinct from the multi-user/RBAC candidate below). **Acceptance:** a tag/note/owner set on an asset persists across scans and restarts and is filterable. ✅ An `annotations` store table (one row per asset, keyed by `asset_id`) holds the operator's own metadata **off the append-only observation path** (D-007) — so a rescan never touches it and it survives restarts. Tags are normalised on write (trimmed, de-duplicated case-insensitively, order-kept) and stored comma-separated; `store::set_annotation`/`annotation_for_asset`, and they ride the `AssetSummary` the inventory reads (LEFT JOIN) so the table can display and free-text-filter on them. `pontus-cli annotate <asset> [--tags a,b] [--owner X] [--note …] [--clear]` (field-merge; bare form prints), plus **Tags**/**Owner** columns in `pontus-cli assets`. FFI `pontus_set_annotation`/`pontus_annotation_json` (operator metadata on the GUI's own store, like the baseline write — not a scan, D-008). GUI: **Tags**/**Owner** inventory columns (filterable via the existing F-029 box) and an **Annotations** editor (tags/owner/note + Save) in the asset detail pane. Live-verified via the CLI (normalise, field-merge, clear); 1 core test + FFI round-trip test.
 
 ### F-033 Time-travel view
 **Priority:** Should · **Status:** Not started
