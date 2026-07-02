@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "commandpalette.h"
 #include "diffdialog.h"
 #include "findingsdialog.h"
 #include "registrydialog.h"
@@ -200,6 +201,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(newScanAct, &QAction::triggered, this, &MainWindow::onNewScan);
 
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
+    QAction* paletteAct = viewMenu->addAction(QStringLiteral("&Command palette…"));
+    paletteAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
+    connect(paletteAct, &QAction::triggered, this, &MainWindow::onCommandPalette);
+    viewMenu->addSeparator();
     QAction* overviewAct = viewMenu->addAction(QStringLiteral("&Overview dashboard…"));
     overviewAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
     connect(overviewAct, &QAction::triggered, this, &MainWindow::onOverview);
@@ -442,6 +447,76 @@ void MainWindow::onTimeline() {
     }
     TimelineDialog dialog(&client_, this);
     dialog.exec();
+}
+
+void MainWindow::selectAssetRow(long long assetId) {
+    for (int r = 0; r < proxy_->rowCount(); ++r) {
+        const QModelIndex src = proxy_->mapToSource(proxy_->index(r, 0));
+        if (model_->item(src.row(), 0)->data(Qt::DisplayRole).toLongLong() == assetId) {
+            table_->selectRow(r);
+            table_->scrollTo(proxy_->index(r, 0), QAbstractItemView::PositionAtCenter);
+            table_->setFocus();
+            return;
+        }
+    }
+}
+
+void MainWindow::onCommandPalette() {
+    QList<PaletteCommand> commands;
+    const auto add = [&commands](const QString& title, const QString& hint, std::function<void()> run) {
+        commands.append({title, hint, std::move(run)});
+    };
+
+    // Actions.
+    add(QStringLiteral("New scan…"), QStringLiteral("action"), [this] { onNewScan(); });
+    add(QStringLiteral("Open database…"), QStringLiteral("action"), [this] { onOpen(); });
+    add(QStringLiteral("Refresh"), QStringLiteral("action"), [this] { onRefresh(); });
+    add(QStringLiteral("Export latest scan…"), QStringLiteral("action"), [this] { onExport(); });
+
+    // Views.
+    add(QStringLiteral("Overview dashboard…"), QStringLiteral("view"), [this] { onOverview(); });
+    add(QStringLiteral("Time-travel…"), QStringLiteral("view"), [this] { onTimeline(); });
+    add(QStringLiteral("Drift / diff…"), QStringLiteral("view"), [this] { onDiff(); });
+    add(QStringLiteral("Service heatmap…"), QStringLiteral("view"), [this] { onHeatmap(); });
+    add(QStringLiteral("Topology…"), QStringLiteral("view"), [this] { onTopology(); });
+    add(QStringLiteral("Risk / vulnerabilities…"), QStringLiteral("view"), [this] { onRisk(); });
+    add(QStringLiteral("Plugin findings…"), QStringLiteral("view"), [this] { onFindings(); });
+    add(QStringLiteral("Local network config…"), QStringLiteral("view"), [this] { onNetConfig(); });
+    add(QStringLiteral("Plugin registry…"), QStringLiteral("view"), [this] { onRegistry(); });
+
+    // Filters: clear, built-in smart filters, and the user's saved views. Applying
+    // one selects it in the View combo (which applies its filter).
+    add(QStringLiteral("Filter: all assets"), QStringLiteral("filter"), [this] { filter_->clear(); });
+    const auto applyView = [this](const QString& name) { views_->setCurrentText(name); };
+    for (const auto& v : kBuiltinViews) {
+        add(QStringLiteral("Filter: %1").arg(v.first), QStringLiteral("filter"),
+            [applyView, name = v.first] { applyView(name); });
+    }
+    for (const auto& v : loadUserViews()) {
+        add(QStringLiteral("Filter: %1").arg(v.first), QStringLiteral("saved view"),
+            [applyView, name = v.first] { applyView(name); });
+    }
+
+    // Jump to an asset: clear any filter so the row is visible, then select it.
+    for (const QJsonValue& v : client_.assets()) {
+        const QJsonObject a = v.toObject();
+        const long long id = a.value("id").toInt();
+        const QString identity = a.value("identity_value").toString();
+        const QString ip = orDash(a.value("last_ip"));
+        add(QStringLiteral("Go to asset: %1").arg(identity),
+            ip == QStringLiteral("-") ? QStringLiteral("asset") : ip, [this, id] {
+                filter_->clear();
+                selectAssetRow(id);
+            });
+    }
+
+    CommandPalette palette(commands, this);
+    if (palette.exec() == QDialog::Accepted) {
+        const int idx = palette.chosenIndex();
+        if (idx >= 0 && idx < commands.size() && commands.at(idx).run) {
+            commands.at(idx).run(); // run after the palette closes (no stacked dialogs)
+        }
+    }
 }
 
 void MainWindow::onFindings() {
