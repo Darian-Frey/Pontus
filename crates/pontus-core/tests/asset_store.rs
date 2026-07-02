@@ -299,3 +299,28 @@ fn annotations_persist_normalise_and_surface_on_the_summary() {
     let row = cleared.iter().find(|r| r.id == a).unwrap();
     assert!(row.tags.is_empty() && row.owner.is_none() && row.note.is_none());
 }
+
+#[test]
+fn latest_open_ports_surface_as_services_on_the_summary() {
+    // F-029/F-030: the inventory summary carries the latest observation's open
+    // ports as `proto/port[ service]` tokens, so the filter / saved views can match
+    // on ports and services.
+    use pontus_core::PortObservation;
+
+    let store = Store::open_in_memory().unwrap();
+    let s = store.begin_scan("n", "s", None).unwrap();
+    let state = ObservationState {
+        up: true,
+        open_ports: vec![
+            PortObservation { port: 22, proto: "tcp".into(), service: Some("ssh".into()), ..Default::default() },
+            PortObservation { port: 161, proto: "udp".into(), service: Some("snmp".into()), ..Default::default() },
+            PortObservation { port: 8080, proto: "tcp".into(), ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    store.record(&sig(Some("aa:bb:cc:dd:ee:ff"), "192.168.1.10"), s, &state).unwrap();
+    store.finish_scan(s).unwrap();
+
+    let row = &store.list_assets().unwrap()[0];
+    assert_eq!(row.services, vec!["tcp/22 ssh", "udp/161 snmp", "tcp/8080"]);
+}

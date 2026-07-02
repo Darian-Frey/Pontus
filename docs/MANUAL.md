@@ -243,8 +243,13 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
 ### Layout
 
 - **Inventory table** — one row per asset: ID, anchor tier, identity, hostname,
-  last IP, MAC, OS, observation count, tags, owner, last-seen. Filter box at the
-  top searches every column (so you can filter by tag or owner too).
+  last IP, MAC, OS, services (latest open ports), observation count, tags, owner,
+  last-seen. Filter box at the top searches every column (so you can filter by
+  service, tag or owner too).
+- **Saved views** (F-030) — a **View** control above the filter: pick a built-in
+  smart filter (SSH, HTTP, HTTPS, RDP, SNMP, Linux, Windows) or one of your own.
+  **Save view…** stores the current filter under a name; **Delete** removes it.
+  Your views persist across sessions.
 - **Detail pane** — the selected asset's identity, its MAC, an **Annotations**
   editor (tags/owner/note + Save — F-032), the full observation history (per scan:
   IP, up/down, OS, open ports), and a **Deep inspection** panel showing the latest

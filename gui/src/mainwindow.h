@@ -4,6 +4,7 @@
 
 #include "pontusclient.h"
 
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -39,9 +40,13 @@ private slots:
     void onFilterChanged(const QString& text);
     void onSelectionChanged();
     void onSaveAnnotation();
+    void onViewSelected(int index);
+    void onSaveView();
+    void onDeleteView();
 
 private:
     void reload();
+    void reloadViews();  // rebuild the saved-views combo from QSettings (F-030)
     void showHistory(long long assetId, const QString& identity, const QString& mac);
     // Locate a pontus-cli to drive scans (D-008): $PONTUS_CLI, then alongside the
     // GUI / the dev target dir, then PATH. Empty if none found.
@@ -52,6 +57,9 @@ private:
     QSortFilterProxyModel* proxy_ = nullptr;
     QTableView* table_ = nullptr;
     QLineEdit* filter_ = nullptr;
+    QComboBox* views_ = nullptr;            // saved views / smart filters (F-030)
+    QPushButton* deleteViewBtn_ = nullptr;
+    bool applyingView_ = false;             // guard: suppress combo reset while applying a view
     QLabel* detailHeader_ = nullptr;
     QLabel* macLabel_ = nullptr;
     QTableWidget* history_ = nullptr;

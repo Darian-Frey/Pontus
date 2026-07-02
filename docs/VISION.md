@@ -193,8 +193,8 @@ Tested Windows build of core + GUI. **Acceptance:** core and GUI build and pass 
 Free-text search and column filters over the asset inventory (identity, IP, hostname, service/port, up/down). The workhorse interaction of an asset-centric GUI. **Acceptance:** typing a term narrows the table live; filtering by an open port shows only the hosts exposing it.
 
 ### F-030 Saved views / smart filters
-**Priority:** Should · **Status:** Not started
-Named, reusable filter sets layered on F-029 — e.g. "port 22 open", "new since baseline", "SNMP-exposed". **Acceptance:** a user composes a filter, saves it, and reapplies it across sessions.
+**Priority:** Should · **Status:** Done (GUI, + core services surfacing)
+Named, reusable filter sets layered on F-029 — e.g. "port 22 open", "new since baseline", "SNMP-exposed". **Acceptance:** a user composes a filter, saves it, and reapplies it across sessions. ✅ A **View** control beside the inventory filter box: a combo of built-in smart filters (SSH/HTTP/HTTPS/RDP/SNMP/Linux/Windows) plus the user's own named views, with **Save view…** and **Delete**. Selecting a view fills the filter box; typing manually resets the combo to "All assets". User views persist across sessions in `QSettings` (an array of `{name, pattern}`, so a name may hold any character). To make service/port filters like the examples real, the inventory now carries a **Services** column — the latest observation's open ports rendered `proto/port[ service]` (`store::render_services`, added to `AssetSummary`, shared by CLI/FFI/GUI) — which the filter (and hence saved views) matches on. 2 core tests (services rendering + summary integration) + FFI ABI assertion; GUI builds/links.
 
 ### F-031 Overview dashboard
 **Priority:** Should · **Status:** Not started
