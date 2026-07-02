@@ -2,7 +2,7 @@
 
 ## Project
 
-Pontus is a GUI-native network scanner and asset-inventory platform — a modern, stateful successor to Nmap/Zenmap. Phase 1 is under way: the document set is complete and the native Rust core + CLI now build and run.
+Pontus is a GUI-native network scanner and asset-inventory platform — a modern, stateful successor to Nmap/Zenmap. **Phases 1–4 are complete and Phase 5 (Reporting & ecosystem) is nearly done** (F-023 export, F-024 REST API, F-025 Nmap import, F-026 registry, F-027 enrichment core all shipped; F-028 Windows and the F-030–F-035 GUI interface-tier features remain). The Rust workspace + Qt GUI build and run.
 
 ## Current state
 
@@ -59,7 +59,7 @@ Pontus is a GUI-native network scanner and asset-inventory platform — a modern
 
 ## Active task
 
-Phase 2, GUI skeleton — in progress. The Qt shell (inventory + detail) and GUI-driven scanning are in; next deliverables are the topology graph (F-009), heatmap (F-011), the in-GUI diff view (F-014), and saveable profiles (F-010). The core is feature-complete for Phase 1; new work is GUI-side over the `pontus-ffi` read surface plus CLI shell-out for scans.
+Phase 5, Reporting & ecosystem — nearly complete. Shipped: F-023 (export HTML/JSON/SARIF/CSV/PDF, CLI + GUI), F-024 (REST API, `pontus-api`), F-025 (Nmap XML import), F-026 (signed plugin registry, CLI + GUI), F-027 (enrichment core — ASN/owner/country/cloud). **Remaining planned work:** F-028 (Windows portability + CI — the Windows smoke suite can't be run in this environment); F-027 extensions (WHOIS, city-geo, IPv6, GUI surfacing); and the unbuilt GUI interface-tier features **F-030 saved views, F-031 overview dashboard, F-032 tags/notes/ownership, F-033 time-travel, F-034 risk timeline, F-035 command palette** (the "Good/Great" tier from the interface review). Non-blocking follow-ups: SNMP credentialed inventory; distro-advisory whole-inventory CVE matching; WASM-tier plugin capabilities; IPv6 traceroute; IMP-005/007/009.
 
 **Phase 1 acceptance (status):**
 

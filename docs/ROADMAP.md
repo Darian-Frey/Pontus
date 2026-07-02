@@ -1,7 +1,7 @@
 > **Status:** Active
 > **Provenance:** Shane Hartley (architect); Claude (document generation, primary auditor) — 2026-06-22
-> **Last reviewed:** 2026-06-22
-> **Why this status:** Five-phase plan agreed; nothing started. Phases are append-only — completed phases are marked with an ISO date, never deleted.
+> **Last reviewed:** 2026-07-02
+> **Why this status:** Phases 1–4 complete and Phase 5 (reporting & ecosystem) is nearly done (F-023–F-027 shipped; F-028 Windows and the F-030–F-035 GUI interface-tier features remain). Phases are append-only — completed phases are marked with an ISO date, never deleted.
 
 # Roadmap
 
@@ -10,11 +10,11 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 ## Phase 1 — Foundation
 
 **Goal:** A native Rust scan engine and the asset/observation store, driveable from the CLI — the shippable v0.1 core that everything else bolts onto.
-**Status:** In progress
+**Status:** Complete (2026-06-24)
 **Features delivered:** F-001, F-002, F-003, F-004, F-005, F-006, F-007
 **Deliverables:**
 - [x] `pontus-core`: host discovery — ARP + ICMP echo over IPv4 and IPv6 (TCP/UDP ping still to add; ARP yields MAC)
-- [x] `pontus-core`: hybrid scan pipeline — stateless SYN sweep → stateful connect/banner deep pass; UDP scanning via connected sockets (large-range send-batching still to add)
+- [x] `pontus-core`: hybrid scan pipeline — stateless SYN sweep → stateful connect/banner deep pass; UDP scanning via connected sockets; large-range send-batching (raw::BatchSender)
 - [x] `pontus-core`: `assets` + `observations` schema in SQLite, append-only observations (trigger-enforced)
 - [x] `pontus-core`: host identity resolution (MAC → host key/cert → hostname → IP)
 - [x] `pontus-core`: mandatory scope enforcement + audit log
@@ -62,7 +62,7 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 ## Phase 4 — Monitoring & plugins
 
 **Goal:** Make Pontus run unattended and become extensible.
-**Status:** In progress
+**Status:** Complete (2026-07-01)
 **Features delivered:** F-018, F-019, F-020, F-021, F-022
 **Deliverables:**
 - [x] `pontus-daemon`: scheduled rescans persisting to the store (F-018)
@@ -78,14 +78,14 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 ## Phase 5 — Reporting & ecosystem
 
 **Goal:** Fit Pontus into pipelines and broaden reach.
-**Status:** Not started
+**Status:** In progress
 **Features delivered:** F-023, F-024, F-025, F-026, F-027, F-028
 **Deliverables:**
-- [ ] Report builder: HTML/PDF, plus JSON-native output and SARIF 2.1
+- [x] Report builder: HTML/PDF, JSON-native output and SARIF 2.1 (F-023)
 - [x] REST API over the core (F-024)
 - [x] Nmap XML import (migration bridge) (F-025)
-- [x] Plugin registry with signature verification (F-026; CLI — in-app browse a follow-up)
-- [ ] Enrichment: ASN/geo/WHOIS, cloud-provider tagging
+- [x] Plugin registry with signature verification, signed index, GUI browse/install (F-026)
+- [x] Enrichment: ASN/owner/country + cloud tagging (F-027; WHOIS/city-geo follow-ups)
 - [ ] Windows release pipeline (core + GUI)
 
 **Acceptance:** a scan exports to HTML, PDF, JSON and schema-valid SARIF 2.1; an existing Nmap XML imports with no loss in mapped fields; a signed registry plugin installs and an unsigned one is refused; core and GUI build and pass the smoke suite on Windows.

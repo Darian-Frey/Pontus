@@ -1,7 +1,7 @@
 > **Status:** Active
 > **Provenance:** Shane Hartley (architect); Claude (document generation, primary auditor) — 2026-06-22
-> **Last reviewed:** 2026-06-22
-> **Why this status:** Vision and feature scope agreed at concept stage; acceptance criteria are first-draft and will tighten as Phase 1 exposes reality.
+> **Last reviewed:** 2026-07-02
+> **Why this status:** Vision and feature scope proven out through Phases 1–4 (all live-verified); acceptance criteria have tightened against reality. Phase 5 (reporting & ecosystem) is nearly complete.
 
 # Vision
 
@@ -77,51 +77,51 @@ Masscan-style stateless async scanning is fast but shallow; Nmap-style stateful 
 Append-only; withdrawn features get `Status: Withdrawn`, never deletion. MoSCoW priorities. Phase mapping lives in [ROADMAP.md](ROADMAP.md).
 
 ### F-001 Native host discovery
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done (core + CLI)
 ARP (local), ICMP echo/timestamp/netmask, TCP SYN/ACK ping, UDP ping. **Acceptance:** discovers live hosts on a /24 with results matching Nmap host discovery on the same subnet within a small, explained delta.
 
 ### F-002 Hybrid port scanning
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done (core + CLI)
 Stateful SYN/connect/UDP scans *and* a stateless async wide sweep, with the sweep feeding the deep pass. **Acceptance:** stateless sweep of a /16 completes in seconds; live ports are handed to the stateful pass; combined results match a full Nmap SYN scan on a reference host.
 
 ### F-003 Asset/observation data model
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done
 Persistent SQLite store with durable `assets` and append-only `observations` (D-007). **Acceptance:** two scans of the same host produce one asset and two observation sets; no duplicate asset rows.
 
 ### F-004 Host identity resolution
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done
 Resolve identity by MAC → host key / TLS cert fingerprint → hostname → IP (C-003). **Acceptance:** a host that changes IP between scans (forced DHCP lease change) resolves to the same asset.
 
 ### F-005 CLI front-end
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done
 `pontus-cli` as a full client of `pontus-core`. **Acceptance:** scan, list assets, and diff are all driveable from the CLI with no GUI present.
 
 ### F-006 IPv6-native scanning
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done (IPv6 discovery/scan/model; IPv6 traceroute a follow-up)
 IPv6 discovery and scanning from the first release, not retrofitted (D-004). **Acceptance:** dual-stack host is discovered and scanned over both families in one run.
 
 ### F-007 Scope enforcement & audit log
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done
 Mandatory authorised-range declaration; packets outside scope are refused. Every scan is logged (targets, time, operator). **Acceptance:** a scan targeting an out-of-scope address is blocked before any packet is sent and the attempt is recorded.
 
 ### F-008 GUI asset inventory home
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done (GUI)
 Qt6 shell whose home screen is the asset table + detail pane; "run a scan" is an action that updates it. **Acceptance:** inventory persists across app restarts; selecting a host shows its observation history.
 
 ### F-009 Live topology graph
-**Priority:** Should · **Status:** Not started
+**Priority:** Should · **Status:** Done (GUI)
 Force-directed graph built from traceroute hop data, nodes appearing as the scan runs. **Acceptance:** graph renders a multi-subnet scan with edges from real hop data, updating live.
 
 ### F-010 Scan profiles & command builder
-**Priority:** Should · **Status:** Not started
+**Priority:** Should · **Status:** Done (GUI)
 GUI-driven scan configuration with saveable profiles; no CLI knowledge required. **Acceptance:** a user composes, saves, reuses and runs a profile entirely from the GUI.
 
 ### F-011 Service/port heatmap
-**Priority:** Could · **Status:** Not started
+**Priority:** Could · **Status:** Done (GUI)
 Subnet-wide heatmap of services/ports to spot shared exposure. **Acceptance:** hosts running the same service are visually grouped across a /24.
 
 ### F-012 Pluggable service/version detection
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done (core + CLI)
 `Detector` trait with a native default detector and an optional Nmap-backed shell-out detector (D-006). **Acceptance:** native detector identifies common services; switching to the Nmap backend (if installed) improves coverage without code change.
 
 ### F-013 OS fingerprinting
@@ -129,11 +129,11 @@ Subnet-wide heatmap of services/ports to spot shared exposure. **Acceptance:** h
 Native, community-updatable fingerprint corpus. Family-level guess from passive signals (p0f-style, no active probes) — the SYN-ACK's TCP-option layout (the strongest discriminator: Linux `MSTNW` vs Windows `MNWNNS` vs macOS), initial TTL, window and DF bit, plus volunteered service-banner OS tokens — scored against a clean-room corpus that layers a user JSON file over built-in defaults (C-001; never `nmap-os-db`). `pontus-cli scan` records the guess; `--os-corpus <path>` adds signatures without a rebuild. An optional `--os-detector nmap` backend shells out to the user's own `nmap -O` for a version-range guess (D-006-style, no bundled data). **Acceptance:** correctly buckets a handful of reference OSes by family; corpus is updatable without a rebuild.
 
 ### F-014 Scan diff & baselines
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done
 Diff any two scans; designate baselines; show deviation. **Acceptance:** opening a port between scans surfaces as an explicit "opened" change against baseline.
 
 ### F-015 CVE intelligence with EPSS + KEV
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done
 Match detected versions to NVD/OSV; enrich with EPSS and CISA KEV; composite a per-host risk score (C-002). **Acceptance:** a host with a KEV-listed vulnerable service sorts above a host with only a high-CVSS, low-EPSS issue.
 
 ### F-016 TLS/SSL inspection
@@ -189,7 +189,7 @@ Tag assets with ASN, geo, WHOIS and cloud-provider data. **Acceptance:** a publi
 Tested Windows build of core + GUI. **Acceptance:** core and GUI build and pass the smoke suite on Windows.
 
 ### F-029 Inventory search & filtering
-**Priority:** Must · **Status:** Not started
+**Priority:** Must · **Status:** Done (first cut — live filter over identity/hostname/IP)
 Free-text search and column filters over the asset inventory (identity, IP, hostname, service/port, up/down). The workhorse interaction of an asset-centric GUI. **Acceptance:** typing a term narrows the table live; filtering by an open port shows only the hosts exposing it.
 
 ### F-030 Saved views / smart filters
