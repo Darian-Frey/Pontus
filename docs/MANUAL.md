@@ -266,6 +266,9 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   TCP/UDP ports, top-ports, detector, assess-vulns, deep-inspect, a **Plugins**
   directory, and live output. Scan profiles are saveable (persisted via QSettings).
 - **View**
+  - *Command palette…* (Ctrl+Shift+P) — a keyboard-driven launcher: type to filter,
+    Up/Down to move, Enter to run. Reaches every action, view and saved filter, plus
+    a "Go to asset: …" jump — all without the mouse.
   - *Overview dashboard…* (Ctrl+B) — a breadth-first summary (total assets,
     up/down, new-since-baseline, most-exposed services, recent drift). Every figure
     is clickable and drills through to the matching filtered inventory view.

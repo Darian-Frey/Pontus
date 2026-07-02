@@ -46,10 +46,12 @@ private slots:
     void onViewSelected(int index);
     void onSaveView();
     void onDeleteView();
+    void onCommandPalette();
 
 private:
     void reload();
     void reloadViews();  // rebuild the saved-views combo from QSettings (F-030)
+    void selectAssetRow(long long assetId); // select+scroll to an asset (F-035)
     void showHistory(long long assetId, const QString& identity, const QString& mac);
     // Locate a pontus-cli to drive scans (D-008): $PONTUS_CLI, then alongside the
     // GUI / the dev target dir, then PATH. Empty if none found.
