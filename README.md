@@ -48,6 +48,7 @@ pontus/
 
 ## Documentation
 
+- [Manual](docs/MANUAL.md) — the user manual: CLI, GUI, daemon, REST API and plugins, with a task-oriented command reference
 - [Vision](docs/VISION.md) — the problem, the Nmap gap, differentiation, design principles, feature register (F-NNN) and load-bearing claims (C-NNN)
 - [Architecture](docs/ARCHITECTURE.md) — three-tier structure, the asset/observation data model, invariants, and the decision register (D-NNN)
 - [Roadmap](docs/ROADMAP.md) — five-phase plan, features mapped to phases
