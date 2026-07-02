@@ -17,6 +17,18 @@
 use pontus_core::{Store, diff_observations};
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
+use std::time::Duration;
+
+/// Read a `*const c_char` into an owned `String`, or `None` if null / not UTF-8.
+///
+/// # Safety
+/// `p` must be null or a valid NUL-terminated C string.
+unsafe fn cstr(p: *const c_char) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(p) }.to_str().ok().map(str::to_string)
+}
 
 /// Opaque handle wrapping an open store. The GUI only ever holds a pointer.
 pub struct PontusHandle {
@@ -188,6 +200,58 @@ pub unsafe extern "C" fn pontus_export(
     })
 }
 
+/// Fetch and verify a plugin registry's index, returning its plugins as a JSON
+/// array `[{"name":…,"language":…,"description":…,"file":…,"signature":…}, …]`, or
+/// null if the index signature doesn't verify against `pubkey` or the fetch fails
+/// (F-026). Needs no store handle. Caller frees.
+///
+/// # Safety
+/// `registry` and `pubkey` must be valid C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_registry_index_json(
+    registry: *const c_char,
+    pubkey: *const c_char,
+    timeout_ms: i64,
+) -> *mut c_char {
+    let (Some(registry), Some(pubkey)) = (unsafe { (cstr(registry), cstr(pubkey)) }) else {
+        return ptr::null_mut();
+    };
+    let timeout = Duration::from_millis(timeout_ms.max(1) as u64);
+    into_c_string(
+        pontus_core::registry::fetch_index(&registry, &pubkey, timeout)
+            .ok()
+            .and_then(|idx| serde_json::to_string(&idx.plugins).ok()),
+    )
+}
+
+/// Install a plugin from a registry into `dir`, verifying its signature against
+/// `pubkey`. Returns the installed file path on success, or null if verification
+/// fails / the fetch fails — in which case nothing is written (F-026). Needs no
+/// store handle. Caller frees.
+///
+/// # Safety
+/// all string arguments must be valid C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_registry_install(
+    registry: *const c_char,
+    name: *const c_char,
+    pubkey: *const c_char,
+    dir: *const c_char,
+    timeout_ms: i64,
+) -> *mut c_char {
+    let (Some(registry), Some(name), Some(pubkey), Some(dir)) =
+        (unsafe { (cstr(registry), cstr(name), cstr(pubkey), cstr(dir)) })
+    else {
+        return ptr::null_mut();
+    };
+    let timeout = Duration::from_millis(timeout_ms.max(1) as u64);
+    into_c_string(
+        pontus_core::registry::install(&registry, &name, &pubkey, std::path::Path::new(&dir), timeout)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned()),
+    )
+}
+
 /// Designate `scan_id` as the baseline this store diffs against (F-014). Returns
 /// true on success. This is a metadata write to the GUI's own store — distinct
 /// from scanning, which the GUI does by shelling out to the CLI (D-008).
@@ -314,6 +378,48 @@ mod tests {
         let s = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
         unsafe { pontus_string_free(ptr) };
         s
+    }
+
+    #[test]
+    fn registry_index_and_install_over_the_abi() {
+        use pontus_core::registry;
+        let kp = registry::keygen().unwrap();
+        let reg = std::env::temp_dir().join(format!("pontus-ffi-reg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&reg);
+        std::fs::create_dir_all(&reg).unwrap();
+        std::fs::write(reg.join("demo.lua"), b"function check(t) return {} end").unwrap();
+        let file_sig = registry::sign(&kp.secret_hex, b"function check(t) return {} end").unwrap();
+        let index = format!(
+            "{{\"plugins\":[{{\"name\":\"demo\",\"language\":\"lua\",\"description\":\"d\",\"file\":\"demo.lua\",\"signature\":\"{file_sig}\"}}]}}"
+        );
+        std::fs::write(reg.join("index.json"), index.as_bytes()).unwrap();
+        std::fs::write(reg.join("index.json.sig"), registry::sign(&kp.secret_hex, index.as_bytes()).unwrap()).unwrap();
+
+        let c = |s: &str| CString::new(s).unwrap();
+        let reg_c = c(reg.to_str().unwrap());
+        let pub_c = c(&kp.public_hex);
+
+        // Index verifies and lists the plugin.
+        let json = read_and_free(unsafe { pontus_registry_index_json(reg_c.as_ptr(), pub_c.as_ptr(), 2000) });
+        assert!(json.contains("\"demo\"") && json.contains("\"lua\""), "index JSON: {json}");
+
+        // A wrong key → null (refused).
+        let wrong = registry::keygen().unwrap();
+        let wrong_c = c(&wrong.public_hex);
+        assert!(unsafe { pontus_registry_index_json(reg_c.as_ptr(), wrong_c.as_ptr(), 2000) }.is_null());
+
+        // Install writes the verified plugin and returns its path.
+        let dest = std::env::temp_dir().join(format!("pontus-ffi-inst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        let dest_c = c(dest.to_str().unwrap());
+        let name_c = c("demo");
+        let path = read_and_free(unsafe {
+            pontus_registry_install(reg_c.as_ptr(), name_c.as_ptr(), pub_c.as_ptr(), dest_c.as_ptr(), 2000)
+        });
+        assert!(std::path::Path::new(&path).exists());
+
+        let _ = std::fs::remove_dir_all(&reg);
+        let _ = std::fs::remove_dir_all(&dest);
     }
 
     #[test]

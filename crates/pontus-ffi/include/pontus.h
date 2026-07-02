@@ -63,6 +63,16 @@ char *pontus_findings_json(PontusHandle *handle, long long scan_id);
  * Caller frees. */
 char *pontus_export(PontusHandle *handle, long long scan_id, const char *format);
 
+/* Fetch + verify a plugin registry index; returns its plugins as a JSON array, or
+ * NULL if the index signature doesn't verify. Needs no handle. Caller frees. */
+char *pontus_registry_index_json(const char *registry, const char *pubkey, long long timeout_ms);
+
+/* Install a plugin from a registry into `dir`, verifying its signature. Returns
+ * the installed file path, or NULL if verification/fetch fails (nothing written).
+ * Needs no handle. Caller frees. */
+char *pontus_registry_install(const char *registry, const char *name,
+                              const char *pubkey, const char *dir, long long timeout_ms);
+
 /* JSON of the local machine's network configuration (interfaces + listening
  * ports). Needs no handle — it queries the host Pontus runs on. Caller frees. */
 char *pontus_local_config_json(void);
