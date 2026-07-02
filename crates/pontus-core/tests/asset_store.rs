@@ -376,3 +376,45 @@ fn overview_summarises_the_estate_with_drift_and_top_services() {
     assert_eq!(d.ports_opened, 1, "A's 443");
     let _ = a;
 }
+
+#[test]
+fn asset_risk_timeline_tracks_exposure_and_risk_across_scans() {
+    // F-034: an asset's risk history is one point per scan it was seen in, oldest
+    // first, with the composite (worst-vuln) risk at each — so a KEV finding
+    // appearing later shows as a jump.
+    use pontus_core::{PortObservation, Vuln};
+
+    let store = Store::open_in_memory().unwrap();
+    let up_with = |ports: &[u16]| ObservationState {
+        up: true,
+        open_ports: ports
+            .iter()
+            .map(|&p| PortObservation { port: p, proto: "tcp".into(), ..Default::default() })
+            .collect(),
+        ..Default::default()
+    };
+
+    // Scan 1: host up with one port, no vulns → risk 0.
+    let s1 = store.begin_scan("n", "s", None).unwrap();
+    let a = store.record(&sig(Some("aa:aa:aa:aa:aa:aa"), "10.0.0.1"), s1, &up_with(&[22])).unwrap();
+    store.finish_scan(s1).unwrap();
+
+    // Scan 2: two ports and a KEV vuln appears → risk jumps, band critical.
+    let s2 = store.begin_scan("n", "s", None).unwrap();
+    store.record(&sig(Some("aa:aa:aa:aa:aa:aa"), "10.0.0.1"), s2, &up_with(&[22, 443])).unwrap();
+    let kev = Vuln { cve_id: "CVE-2024-0001".into(), cvss: Some(9.8), epss: Some(0.9), kev: true, version_matched: true };
+    store.record_vuln(s2, a, 443, &kev).unwrap();
+    store.finish_scan(s2).unwrap();
+
+    let tl = store.asset_risk_timeline(a).unwrap();
+    assert_eq!(tl.len(), 2, "one point per scan seen");
+    assert_eq!(tl[0].scan_id, s1);
+    assert_eq!(tl[0].risk, 0.0, "no vulns at scan 1");
+    assert_eq!(tl[0].band, "none");
+    assert_eq!(tl[0].open_ports, 1);
+    assert_eq!(tl[1].scan_id, s2);
+    assert_eq!(tl[1].open_ports, 2);
+    assert_eq!(tl[1].vuln_count, 1);
+    assert!(tl[1].risk > 1000.0, "KEV dominates the score: {}", tl[1].risk);
+    assert_eq!(tl[1].band, "critical");
+}

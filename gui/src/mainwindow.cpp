@@ -6,6 +6,7 @@
 #include "netconfigdialog.h"
 #include "overviewdialog.h"
 #include "riskdialog.h"
+#include "risktimelinewidget.h"
 #include "timelinedialog.h"
 #include "scandialog.h"
 #include "topologydialog.h"
@@ -319,12 +320,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         w->setEnabled(false);
     }
 
+    // Per-asset risk timeline (F-034): risk/exposure charted across scans.
+    riskTimeline_ = new RiskTimelineWidget;
+
     auto* rightBox = new QGroupBox(QStringLiteral("Asset detail"));
     auto* rightLayout = new QVBoxLayout(rightBox);
     rightLayout->addWidget(detailHeader_);
     rightLayout->addWidget(macLabel_);
     rightLayout->addWidget(annBox);
     rightLayout->addWidget(history_, 3);
+    rightLayout->addWidget(new QLabel(QStringLiteral("Risk timeline (hover a bar)")));
+    rightLayout->addWidget(riskTimeline_);
     rightLayout->addWidget(new QLabel(QStringLiteral("Deep inspection (latest)")));
     rightLayout->addWidget(inspection_, 1);
 
@@ -645,6 +651,9 @@ void MainWindow::reload() {
     history_->setRowCount(0);
     detailHeader_->setText(QStringLiteral("Select an asset"));
     macLabel_->clear();
+    if (riskTimeline_) {
+        riskTimeline_->setPoints({});
+    }
 
     // Reset the annotation editor until an asset is (re)selected.
     currentAsset_ = -1;
@@ -761,6 +770,9 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
     }
     history_->resizeColumnsToContents();
     history_->horizontalHeader()->setStretchLastSection(true);
+
+    // Risk timeline (F-034): exposure/risk charted across the asset's scans.
+    riskTimeline_->setPoints(client_.assetRiskTimeline(assetId));
 
     // Deep-inspection findings for the newest observation (history is newest-first).
     const QString inspection =
