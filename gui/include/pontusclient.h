@@ -45,6 +45,11 @@ public:
     bool setBaseline(long long scanId);
     long long baseline(); // -1 if none set
 
+    // Asset annotations (F-032): tags/note/owner on a durable asset.
+    QJsonObject annotation(long long assetId); // empty object if none set
+    bool setAnnotation(long long assetId, const QString& tags, const QString& note,
+                       const QString& owner);
+
 private:
     PontusHandle* handle_ = nullptr;
     QString dbPath_;

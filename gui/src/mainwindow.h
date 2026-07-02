@@ -6,6 +6,7 @@
 
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QSortFilterProxyModel;
 class QStandardItemModel;
 class QTableView;
@@ -37,6 +38,7 @@ private slots:
     void onNetConfig();
     void onFilterChanged(const QString& text);
     void onSelectionChanged();
+    void onSaveAnnotation();
 
 private:
     void reload();
@@ -54,4 +56,11 @@ private:
     QLabel* macLabel_ = nullptr;
     QTableWidget* history_ = nullptr;
     QTextEdit* inspection_ = nullptr;
+
+    // Annotation editor (F-032) for the selected asset.
+    long long currentAsset_ = -1;
+    QLineEdit* tagsEdit_ = nullptr;
+    QLineEdit* ownerEdit_ = nullptr;
+    QLineEdit* noteEdit_ = nullptr;
+    QPushButton* saveAnnBtn_ = nullptr;
 };

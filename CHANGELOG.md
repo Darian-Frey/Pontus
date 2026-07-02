@@ -15,6 +15,10 @@ are complete and Phase 3 (Intelligence) is in progress; everything below is on
 
 ### Added
 
+#### Phase 5 — GUI interface tier
+
+- Asset tags, notes & ownership (F-032): single-user annotations on a durable asset — a set of tags, an owner and a free-text note — kept in a new `annotations` store table **off the append-only observation path** (D-007), so a rescan never disturbs them and they survive restarts. Tags are normalised on write (trimmed, de-duplicated case-insensitively, order preserved). `pontus-cli annotate <asset> [--tags a,b] [--owner X] [--note …] [--clear]` sets them (fields merge independently; the bare form prints the current annotation), and `pontus-cli assets` gains **Tags**/**Owner** columns. They ride the `AssetSummary` the inventory reads, so the GUI shows **Tags**/**Owner** columns (free-text-filterable via the existing search box) and an **Annotations** editor (tags/owner/note + Save) in the asset detail pane — over new `pontus_set_annotation`/`pontus_annotation_json` FFI (operator metadata on the GUI's own store, like the baseline write — not a scan, D-008).
+
 #### Phase 5 — reporting and ecosystem
 
 - Plugin registry with signature verification (F-026): `pontus-cli registry list|install|keygen|sign`. A registry is an `index.json` + plugin files (served over HTTP(S) raw-git URLs or a local directory); each plugin carries an ed25519 signature over its bytes (ed25519-dalek — pure Rust, no OpenSSL). `install` verifies the signature against a trusted registry public key and refuses — writing nothing — if it doesn't verify. The **index itself is bound by a detached signature** (`index.json.sig`), verified before the listing is trusted, so tampering with names/file-mappings/descriptions is caught too. `keygen`/`sign` are the maintainer tools (keys/signatures hex-encoded); `list`/`install` take `--pubkey`. In the GUI, **View ▸ Plugin registry…** browses a registry (URL/dir + trusted public key), shows the verified listing, and installs a selected plugin into a chosen directory — over new `pontus_registry_index_json`/`pontus_registry_install` FFI (a wrong key or bad signature is refused, and nothing is written).

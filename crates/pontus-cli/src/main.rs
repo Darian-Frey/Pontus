@@ -41,6 +41,26 @@ enum Command {
         #[arg(long, default_value = "pontus.db")]
         db: String,
     },
+    /// Set tags, a note and/or an owner on an asset (F-032). Passing no field
+    /// prints the asset's current annotation; `--clear` removes it.
+    Annotate {
+        /// Asset id (from `pontus-cli assets`).
+        asset: i64,
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+        /// Comma-separated tags (replaces the asset's tag set).
+        #[arg(long, value_name = "A,B,…")]
+        tags: Option<String>,
+        /// Free-text note.
+        #[arg(long)]
+        note: Option<String>,
+        /// Owner.
+        #[arg(long)]
+        owner: Option<String>,
+        /// Clear all tags/note/owner on the asset.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Show hosts ranked by vulnerability risk (fix-first order) for a scan.
     Risk {
         #[arg(long, default_value = "pontus.db")]
@@ -401,6 +421,9 @@ async fn main() -> ExitCode {
     let result = match cli.command {
         Command::Scan(args) => run_scan(args).await,
         Command::Assets { db } => list_assets(&db),
+        Command::Annotate { asset, db, tags, note, owner, clear } => {
+            annotate(&db, asset, tags, note, owner, clear)
+        }
         Command::Intel { command } => run_intel(command),
         Command::Registry { command } => run_registry(command),
         Command::Risk { db, scan } => run_risk(&db, scan),
@@ -817,21 +840,68 @@ fn list_assets(db: &str) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     println!(
-        "{:>4}  {:<9}  {:<24}  {:<24}  {:<16}  {:>4}  LAST SEEN",
-        "ID", "ANCHOR", "IDENTITY", "HOSTNAME", "LAST IP", "OBS"
+        "{:>4}  {:<9}  {:<24}  {:<24}  {:<16}  {:>4}  {:<18}  {:<12}  LAST SEEN",
+        "ID", "ANCHOR", "IDENTITY", "HOSTNAME", "LAST IP", "OBS", "TAGS", "OWNER"
     );
     for a in assets {
+        let tags = if a.tags.is_empty() { "-".to_string() } else { a.tags.join(",") };
         println!(
-            "{:>4}  {:<9}  {:<24}  {:<24}  {:<16}  {:>4}  {}",
+            "{:>4}  {:<9}  {:<24}  {:<24}  {:<16}  {:>4}  {:<18}  {:<12}  {}",
             a.id,
             a.identity_kind,
             a.identity_value,
             a.hostname.as_deref().unwrap_or("-"),
             a.last_ip.as_deref().unwrap_or("-"),
             a.observations,
+            tags,
+            a.owner.as_deref().unwrap_or("-"),
             a.last_seen,
         );
     }
+    Ok(())
+}
+
+/// Set or print an asset's annotation (F-032).
+fn annotate(
+    db: &str,
+    asset: i64,
+    tags: Option<String>,
+    note: Option<String>,
+    owner: Option<String>,
+    clear: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::open(db)?;
+
+    // No fields and no --clear → just print the current annotation.
+    if !clear && tags.is_none() && note.is_none() && owner.is_none() {
+        match store.annotation_for_asset(asset)? {
+            Some(a) => {
+                println!("asset {asset}:");
+                println!("  tags:  {}", if a.tags.is_empty() { "-".into() } else { a.tags.join(", ") });
+                println!("  owner: {}", if a.owner.is_empty() { "-" } else { &a.owner });
+                println!("  note:  {}", if a.note.is_empty() { "-" } else { &a.note });
+            }
+            None => println!("asset {asset}: no annotation set"),
+        }
+        return Ok(());
+    }
+
+    if clear {
+        store.set_annotation(asset, &[], "", "")?;
+        println!("asset {asset}: annotation cleared");
+        return Ok(());
+    }
+
+    // Merge onto the existing annotation so each field can be set independently.
+    let current = store.annotation_for_asset(asset)?.unwrap_or_default();
+    let new_tags: Vec<String> = match tags {
+        Some(t) => t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        None => current.tags,
+    };
+    let new_note = note.unwrap_or(current.note);
+    let new_owner = owner.unwrap_or(current.owner);
+    store.set_annotation(asset, &new_tags, &new_note, &new_owner)?;
+    println!("asset {asset}: annotation updated");
     Ok(())
 }
 

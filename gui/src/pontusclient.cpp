@@ -131,3 +131,27 @@ bool PontusClient::setBaseline(long long scanId) {
 long long PontusClient::baseline() {
     return handle_ ? pontus_baseline(handle_) : -1;
 }
+
+QJsonObject PontusClient::annotation(long long assetId) {
+    if (!handle_) {
+        return {};
+    }
+    char* json = pontus_annotation_json(handle_, assetId);
+    if (!json) {
+        return {};
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray(json)).object(); // "null" → {}
+    pontus_string_free(json);
+    return obj;
+}
+
+bool PontusClient::setAnnotation(long long assetId, const QString& tags, const QString& note,
+                                 const QString& owner) {
+    if (!handle_) {
+        return false;
+    }
+    const QByteArray t = tags.toUtf8();
+    const QByteArray n = note.toUtf8();
+    const QByteArray o = owner.toUtf8();
+    return pontus_set_annotation(handle_, assetId, t.constData(), n.constData(), o.constData());
+}
