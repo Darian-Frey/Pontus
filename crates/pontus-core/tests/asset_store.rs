@@ -324,3 +324,55 @@ fn latest_open_ports_surface_as_services_on_the_summary() {
     let row = &store.list_assets().unwrap()[0];
     assert_eq!(row.services, vec!["tcp/22 ssh", "udp/161 snmp", "tcp/8080"]);
 }
+
+#[test]
+fn overview_summarises_the_estate_with_drift_and_top_services() {
+    // F-031: the dashboard aggregate reflects the store — counts, up/down,
+    // new-since-baseline, most-exposed services and recent drift.
+    use pontus_core::PortObservation;
+
+    let store = Store::open_in_memory().unwrap();
+    let http = |port: u16| PortObservation {
+        port,
+        proto: "tcp".into(),
+        service: Some("http".into()),
+        ..Default::default()
+    };
+
+    // Scan 1 (baseline): host A up with 80, host B up with 80.
+    let s1 = store.begin_scan("n", "s", None).unwrap();
+    let a = store.record(&sig(Some("aa:aa:aa:aa:aa:aa"), "10.0.0.1"), s1,
+        &ObservationState { up: true, open_ports: vec![http(80)], ..Default::default() }).unwrap();
+    store.record(&sig(Some("bb:bb:bb:bb:bb:bb"), "10.0.0.2"), s1,
+        &ObservationState { up: true, open_ports: vec![http(80)], ..Default::default() }).unwrap();
+    store.finish_scan(s1).unwrap();
+    store.set_baseline(s1).unwrap();
+
+    // Scan 2: A opens 443 (changed), B unchanged, a NEW host C appears (down).
+    let s2 = store.begin_scan("n", "s", None).unwrap();
+    store.record(&sig(Some("aa:aa:aa:aa:aa:aa"), "10.0.0.1"), s2,
+        &ObservationState { up: true, open_ports: vec![http(80), http(443)], ..Default::default() }).unwrap();
+    store.record(&sig(Some("bb:bb:bb:bb:bb:bb"), "10.0.0.2"), s2,
+        &ObservationState { up: true, open_ports: vec![http(80)], ..Default::default() }).unwrap();
+    store.record(&sig(Some("cc:cc:cc:cc:cc:cc"), "10.0.0.3"), s2,
+        &ObservationState { up: false, ..Default::default() }).unwrap();
+    store.finish_scan(s2).unwrap();
+
+    let ov = store.overview().unwrap();
+    assert_eq!(ov.total_assets, 3);
+    assert_eq!(ov.up, 2, "A and B up; C down");
+    assert_eq!(ov.down, 1);
+    assert_eq!(ov.new_since_baseline, Some(1), "C first seen after the baseline");
+
+    // tcp/80 http shared by A and B (2), tcp/443 http by A only (1), most-shared first.
+    assert_eq!(ov.top_services[0].service, "tcp/80 http");
+    assert_eq!(ov.top_services[0].hosts, 2);
+    assert!(ov.top_services.iter().any(|s| s.service == "tcp/443 http" && s.hosts == 1));
+
+    let d = ov.drift.expect("two scans → drift");
+    assert_eq!((d.from_scan, d.to_scan), (s1, s2));
+    assert_eq!(d.hosts_new, 1, "C is new");
+    assert_eq!(d.hosts_changed, 1, "A changed (opened 443)");
+    assert_eq!(d.ports_opened, 1, "A's 443");
+    let _ = a;
+}

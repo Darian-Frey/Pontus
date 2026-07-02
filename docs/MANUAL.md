@@ -130,6 +130,7 @@ built-in signature sets) tune the pass.
 
 ```bash
 pontus-cli assets                       # list all assets (identity, IP, MAC, OS, tags, owner)
+pontus-cli overview                     # estate summary: counts, up/down, drift, top services
 pontus-cli diff [--from N] [--to N] [--all]
 pontus-cli annotate <asset> [--tags a,b] [--owner X] [--note "…"] [--clear]
 ```
@@ -243,9 +244,9 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
 ### Layout
 
 - **Inventory table** — one row per asset: ID, anchor tier, identity, hostname,
-  last IP, MAC, OS, services (latest open ports), observation count, tags, owner,
-  last-seen. Filter box at the top searches every column (so you can filter by
-  service, tag or owner too).
+  last IP, MAC, OS, services (latest open ports), status (up/down), observation
+  count, tags, owner, last-seen. Filter box at the top searches every column (so
+  you can filter by service, status, tag or owner too).
 - **Saved views** (F-030) — a **View** control above the filter: pick a built-in
   smart filter (SSH, HTTP, HTTPS, RDP, SNMP, Linux, Windows) or one of your own.
   **Save view…** stores the current filter under a name; **Delete** removes it.
@@ -264,6 +265,9 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   TCP/UDP ports, top-ports, detector, assess-vulns, deep-inspect, a **Plugins**
   directory, and live output. Scan profiles are saveable (persisted via QSettings).
 - **View**
+  - *Overview dashboard…* (Ctrl+B) — a breadth-first summary (total assets,
+    up/down, new-since-baseline, most-exposed services, recent drift). Every figure
+    is clickable and drills through to the matching filtered inventory view.
   - *Drift / diff…* — two scans (or baseline vs now) colour-coded.
   - *Service heatmap…* (Ctrl+H) — host × open-service grid; shared exposure forms
     vertical bands.

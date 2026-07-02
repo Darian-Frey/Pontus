@@ -77,6 +77,10 @@ char *pontus_registry_install(const char *registry, const char *name,
  * ports). Needs no handle — it queries the host Pontus runs on. Caller frees. */
 char *pontus_local_config_json(void);
 
+/* JSON of the overview-dashboard summary (F-031): total/up/down asset counts,
+ * new-since-baseline, most-exposed services and recent drift. Caller frees. */
+char *pontus_overview_json(PontusHandle *handle);
+
 /* Set an asset's annotation (F-032): tags is a comma-separated list, plus a note
  * and owner. Empty fields clear; all-empty removes the annotation. NULL is treated
  * as empty. Returns true on success. */

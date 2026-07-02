@@ -4,6 +4,7 @@
 #include "registrydialog.h"
 #include "heatmapdialog.h"
 #include "netconfigdialog.h"
+#include "overviewdialog.h"
 #include "riskdialog.h"
 #include "scandialog.h"
 #include "topologydialog.h"
@@ -44,8 +45,9 @@
 #include <QVBoxLayout>
 
 namespace {
-const QStringList kColumns = {"ID",  "Anchor",   "Identity", "Hostname", "Last IP",  "MAC",
-                              "OS",  "Services", "Obs",      "Tags",     "Owner",    "Last seen"};
+const QStringList kColumns = {"ID",     "Anchor", "Identity", "Hostname", "Last IP", "MAC",
+                              "OS",     "Services", "Status", "Obs",      "Tags",    "Owner",
+                              "Last seen"};
 
 // Built-in smart filters (F-030), always offered alongside the user's saved views.
 // Each is a plain substring matched across the inventory columns (incl. Services).
@@ -196,6 +198,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(newScanAct, &QAction::triggered, this, &MainWindow::onNewScan);
 
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
+    QAction* overviewAct = viewMenu->addAction(QStringLiteral("&Overview dashboard…"));
+    overviewAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
+    connect(overviewAct, &QAction::triggered, this, &MainWindow::onOverview);
+    viewMenu->addSeparator();
     QAction* diffAct = viewMenu->addAction(QStringLiteral("&Drift / diff…"));
     diffAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+D")));
     connect(diffAct, &QAction::triggered, this, &MainWindow::onDiff);
@@ -399,6 +405,24 @@ void MainWindow::onRisk() {
     }
     RiskDialog dialog(&client_, this);
     dialog.exec();
+}
+
+void MainWindow::onOverview() {
+    if (!client_.isOpen()) {
+        statusBar()->showMessage(QStringLiteral("Open a database first."));
+        return;
+    }
+    // Modeless so the user can click through several views while it stays open —
+    // the inventory behind it updates live, and Close (or reopening) dismisses it.
+    auto* dialog = new OverviewDialog(&client_, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    // Drill-through: a clicked figure applies its filter to the inventory.
+    connect(dialog, &OverviewDialog::drillTo, this, [this](const QString& filter) {
+        filter_->setText(filter);
+    });
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void MainWindow::onFindings() {
@@ -639,6 +663,7 @@ void MainWindow::reload() {
             services << s.toString();
         }
         row << textItem(services.isEmpty() ? QStringLiteral("-") : services.join(QStringLiteral(", ")));
+        row << textItem(a.value("up").toBool() ? QStringLiteral("up") : QStringLiteral("down"));
         row << numericItem(a.value("observations").toInt());
         QStringList tags;
         for (const QJsonValue& t : a.value("tags").toArray()) {

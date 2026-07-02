@@ -302,6 +302,48 @@ pub struct AssetSummary {
     /// inventory filter / saved views. Empty if the host has no recorded ports.
     #[serde(default)]
     pub services: Vec<String>,
+    /// Whether the asset was up in its latest observation (F-031); false if it has
+    /// no observations.
+    #[serde(default)]
+    pub up: bool,
+}
+
+/// A service and how many assets currently expose it (F-031 dashboard).
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceExposure {
+    /// The `proto/port[ service]` token, matching the inventory Services column so
+    /// clicking it drills straight through to the filtered inventory.
+    pub service: String,
+    pub hosts: i64,
+}
+
+/// A compact summary of the drift between the two most recent scans (F-031).
+#[derive(Debug, Clone, Serialize)]
+pub struct DriftSummary {
+    pub from_scan: i64,
+    pub to_scan: i64,
+    pub hosts_new: i64,
+    pub hosts_vanished: i64,
+    pub hosts_changed: i64,
+    pub ports_opened: i64,
+    pub ports_closed: i64,
+}
+
+/// A breadth-first summary of the whole estate for the overview dashboard (F-031),
+/// computed from each asset's latest observation. Every headline figure maps to an
+/// inventory filter so the GUI can drill through to it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Overview {
+    pub total_assets: i64,
+    pub up: i64,
+    pub down: i64,
+    /// Assets first seen after the designated baseline scan, or `None` if no
+    /// baseline is set (F-014/F-031).
+    pub new_since_baseline: Option<i64>,
+    /// Most-exposed services, most-shared first (up to 10).
+    pub top_services: Vec<ServiceExposure>,
+    /// Drift between the two most recent scans, or `None` if there are fewer than two.
+    pub drift: Option<DriftSummary>,
 }
 
 /// Split a comma-separated tag string into trimmed, non-empty tags (F-032).
@@ -321,13 +363,9 @@ fn normalise_tags(tags: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Render an observation `state` JSON blob's open ports as `proto/port[ service]`
-/// tokens for the inventory Services column and its filter (F-029/F-030). A blob
-/// that doesn't parse (or has no ports) yields an empty list.
-fn render_services(state_json: &str) -> Vec<String> {
-    let Ok(state) = serde_json::from_str::<crate::ObservationState>(state_json) else {
-        return Vec::new();
-    };
+/// Render an observation state's open ports as `proto/port[ service]` tokens for
+/// the inventory Services column and its filter (F-029/F-030).
+fn render_service_tokens(state: &crate::ObservationState) -> Vec<String> {
     state
         .open_ports
         .iter()
@@ -429,6 +467,9 @@ impl Store {
             let owner: Option<String> = r.get(10)?;
             let note: Option<String> = r.get(11)?;
             let latest_state: Option<String> = r.get(12)?;
+            let latest = latest_state
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<crate::ObservationState>(s).ok());
             Ok(AssetSummary {
                 id: r.get(0)?,
                 identity_kind: r.get(1)?,
@@ -442,7 +483,8 @@ impl Store {
                 tags: split_tags(tags.as_deref().unwrap_or("")),
                 owner: owner.filter(|s| !s.is_empty()),
                 note: note.filter(|s| !s.is_empty()),
-                services: latest_state.as_deref().map(render_services).unwrap_or_default(),
+                services: latest.as_ref().map(render_service_tokens).unwrap_or_default(),
+                up: latest.as_ref().is_some_and(|s| s.up),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -696,6 +738,89 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// A breadth-first summary of the estate for the overview dashboard (F-031):
+    /// asset counts, up/down, new-since-baseline, the most-exposed services, and
+    /// the drift between the two most recent scans. Built from the same
+    /// `list_assets` projection the inventory reads, so the figures agree with it.
+    pub fn overview(&self) -> Result<Overview> {
+        let assets = self.list_assets()?;
+        let total_assets = assets.len() as i64;
+        let up = assets.iter().filter(|a| a.up).count() as i64;
+
+        // Most-exposed services: count distinct assets per service token.
+        let mut counts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+        for a in &assets {
+            for svc in &a.services {
+                *counts.entry(svc.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut top_services: Vec<ServiceExposure> =
+            counts.into_iter().map(|(service, hosts)| ServiceExposure { service, hosts }).collect();
+        // Most-shared first; ties broken alphabetically for a stable ordering.
+        top_services.sort_by(|a, b| b.hosts.cmp(&a.hosts).then_with(|| a.service.cmp(&b.service)));
+        top_services.truncate(10);
+
+        // New since baseline: assets first seen after the baseline scan started.
+        let new_since_baseline = match self.baseline()? {
+            Some(bid) => {
+                // Count assets first seen *after* the baseline scan finished, so
+                // hosts already present in the baseline don't count as new.
+                let cutoff: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT COALESCE(finished_at, started_at) FROM scans WHERE id = ?1",
+                        params![bid],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                match cutoff {
+                    Some(ts) => Some(self.conn.query_row(
+                        "SELECT COUNT(*) FROM assets WHERE first_seen > ?1",
+                        params![ts],
+                        |r| r.get(0),
+                    )?),
+                    None => None,
+                }
+            }
+            None => None,
+        };
+
+        // Recent drift: diff the two most recent scans, if there are two.
+        let recent = self.recent_scans(2)?;
+        let drift = if recent.len() == 2 {
+            let to = recent[0].id;
+            let from = recent[1].id;
+            let diffs = crate::diff_observations(
+                &self.observations_for_scan(from)?,
+                &self.observations_for_scan(to)?,
+            );
+            let mut d = DriftSummary {
+                from_scan: from,
+                to_scan: to,
+                hosts_new: 0,
+                hosts_vanished: 0,
+                hosts_changed: 0,
+                ports_opened: 0,
+                ports_closed: 0,
+            };
+            for hd in &diffs {
+                match hd.status {
+                    crate::HostStatus::New => d.hosts_new += 1,
+                    crate::HostStatus::Vanished => d.hosts_vanished += 1,
+                    crate::HostStatus::Changed => d.hosts_changed += 1,
+                    crate::HostStatus::Unchanged => {}
+                }
+                d.ports_opened += hd.opened.len() as i64;
+                d.ports_closed += hd.closed.len() as i64;
+            }
+            Some(d)
+        } else {
+            None
+        };
+
+        Ok(Overview { total_assets, up, down: total_assets - up, new_since_baseline, top_services, drift })
     }
 
     /// Hosts ranked by the C-002 exploitation-weighted risk model (F-015).

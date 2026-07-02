@@ -280,6 +280,17 @@ pub unsafe extern "C" fn pontus_baseline(handle: *mut PontusHandle) -> i64 {
     handle.store.baseline().ok().flatten().unwrap_or(-1)
 }
 
+/// JSON of the overview-dashboard summary (F-031): `{"total_assets":…,"up":…,
+/// "down":…,"new_since_baseline":…|null,"top_services":[{"service":…,"hosts":…},…],
+/// "drift":{"from_scan":…,"to_scan":…,"hosts_new":…,…}|null}`. Caller frees.
+///
+/// # Safety
+/// `handle` must be a valid handle from [`pontus_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_overview_json(handle: *mut PontusHandle) -> *mut c_char {
+    with_handle(handle, |h| serde_json::to_string(&h.store.overview().ok()?).ok())
+}
+
 /// Set an asset's annotation (F-032): `tags` is a comma-separated list, plus a
 /// free-text `note` and `owner`. Empty strings clear those fields (all-empty
 /// removes the annotation). Returns true on success. Like the baseline write, this
@@ -494,6 +505,12 @@ mod tests {
 
         let scans = read_and_free(unsafe { pontus_scans_json(handle, 10) });
         assert!(scans.contains("192.168.1.0/24"));
+
+        // Overview summary over the ABI (F-031): one asset, up, exposing tcp/22 ssh.
+        let overview = read_and_free(unsafe { pontus_overview_json(handle) });
+        assert!(overview.contains("\"total_assets\":1") && overview.contains("\"up\":1"),
+                "overview counts: {overview}");
+        assert!(overview.contains("tcp/22 ssh"), "top services in overview: {overview}");
 
         let history = read_and_free(unsafe { pontus_asset_history_json(handle, 1) });
         // Two scans recorded two observations for the one asset.
