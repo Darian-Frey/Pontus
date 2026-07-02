@@ -41,6 +41,12 @@ enum Command {
         #[arg(long, default_value = "pontus.db")]
         db: String,
     },
+    /// Print a breadth-first summary of the estate (F-031): counts, up/down,
+    /// new-since-baseline, most-exposed services and recent drift.
+    Overview {
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+    },
     /// Set tags, a note and/or an owner on an asset (F-032). Passing no field
     /// prints the asset's current annotation; `--clear` removes it.
     Annotate {
@@ -421,6 +427,7 @@ async fn main() -> ExitCode {
     let result = match cli.command {
         Command::Scan(args) => run_scan(args).await,
         Command::Assets { db } => list_assets(&db),
+        Command::Overview { db } => print_overview(&db),
         Command::Annotate { asset, db, tags, note, owner, clear } => {
             annotate(&db, asset, tags, note, owner, clear)
         }
@@ -857,6 +864,34 @@ fn list_assets(db: &str) -> Result<(), Box<dyn std::error::Error>> {
             a.owner.as_deref().unwrap_or("-"),
             a.last_seen,
         );
+    }
+    Ok(())
+}
+
+/// Print the estate overview (F-031).
+fn print_overview(db: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::open(db)?;
+    let ov = store.overview()?;
+    println!("Assets: {}  (up {}, down {})", ov.total_assets, ov.up, ov.down);
+    match ov.new_since_baseline {
+        Some(n) => println!("New since baseline: {n}"),
+        None => println!("New since baseline: — (no baseline set)"),
+    }
+    match ov.drift {
+        Some(d) => println!(
+            "Recent drift (scan {} → {}): {} new, {} vanished, {} changed; {} ports opened, {} closed",
+            d.from_scan, d.to_scan, d.hosts_new, d.hosts_vanished, d.hosts_changed, d.ports_opened,
+            d.ports_closed
+        ),
+        None => println!("Recent drift: — (needs at least two scans)"),
+    }
+    if ov.top_services.is_empty() {
+        println!("Most-exposed services: none recorded");
+    } else {
+        println!("Most-exposed services:");
+        for s in &ov.top_services {
+            println!("  {:>4}  {}", s.hosts, s.service);
+        }
     }
     Ok(())
 }

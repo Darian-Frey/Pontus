@@ -33,6 +33,7 @@ private slots:
     void onHeatmap();
     void onTopology();
     void onRisk();
+    void onOverview();
     void onFindings();
     void onExport();
     void onRegistry();

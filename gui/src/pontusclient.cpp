@@ -124,6 +124,19 @@ QJsonObject PontusClient::localConfig() {
     return obj;
 }
 
+QJsonObject PontusClient::overview() {
+    if (!handle_) {
+        return {};
+    }
+    char* json = pontus_overview_json(handle_);
+    if (!json) {
+        return {};
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray(json)).object();
+    pontus_string_free(json);
+    return obj;
+}
+
 bool PontusClient::setBaseline(long long scanId) {
     return handle_ ? pontus_set_baseline(handle_, scanId) : false;
 }

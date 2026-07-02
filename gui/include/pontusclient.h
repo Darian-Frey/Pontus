@@ -41,6 +41,9 @@ public:
                             const QString& pubkey, const QString& dir);
     // The local machine's network configuration; needs no open store.
     QJsonObject localConfig();
+    // Overview-dashboard summary (F-031): counts, up/down, new-since-baseline,
+    // most-exposed services and recent drift. Empty object if no store is open.
+    QJsonObject overview();
 
     bool setBaseline(long long scanId);
     long long baseline(); // -1 if none set
