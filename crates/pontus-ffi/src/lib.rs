@@ -280,6 +280,20 @@ pub unsafe extern "C" fn pontus_baseline(handle: *mut PontusHandle) -> i64 {
     handle.store.baseline().ok().flatten().unwrap_or(-1)
 }
 
+/// JSON of an asset's exposure/risk history (F-034): one point per scan the asset
+/// was seen in, oldest first — `[{"scan_id":…,"at":…,"risk":…,"band":…,
+/// "vuln_count":…,"open_ports":…,"up":…}, …]`. Caller frees.
+///
+/// # Safety
+/// `handle` must be a valid handle from [`pontus_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_asset_risk_timeline_json(
+    handle: *mut PontusHandle,
+    asset_id: i64,
+) -> *mut c_char {
+    with_handle(handle, |h| serde_json::to_string(&h.store.asset_risk_timeline(asset_id).ok()?).ok())
+}
+
 /// JSON of the overview-dashboard summary (F-031): `{"total_assets":…,"up":…,
 /// "down":…,"new_since_baseline":…|null,"top_services":[{"service":…,"hosts":…},…],
 /// "drift":{"from_scan":…,"to_scan":…,"hosts_new":…,…}|null}`. Caller frees.
@@ -532,6 +546,12 @@ mod tests {
                 "KEV vulnerability in risk JSON: {risk}");
         assert_eq!(read_and_free(unsafe { pontus_risk_json(handle, 2) }), "[]",
                    "scan with no vulns ranks empty");
+
+        // Asset risk timeline (F-034): two scans → two points; the KEV vuln on
+        // scan 1 makes that point's risk dominate (band critical).
+        let timeline = read_and_free(unsafe { pontus_asset_risk_timeline_json(handle, 1) });
+        assert_eq!(timeline.matches("\"scan_id\"").count(), 2, "one point per scan: {timeline}");
+        assert!(timeline.contains("\"band\":\"critical\""), "KEV point is critical: {timeline}");
 
         let findings = read_and_free(unsafe { pontus_findings_json(handle, 1) });
         assert!(findings.contains("Telnet exposed") && findings.contains("telnet"),

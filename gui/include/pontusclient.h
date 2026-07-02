@@ -25,6 +25,8 @@ public:
     QJsonArray assets();
     QJsonArray scans(long long limit);
     QJsonArray assetHistory(long long assetId);
+    // Per-asset exposure/risk history across scans, oldest first (F-034).
+    QJsonArray assetRiskTimeline(long long assetId);
     QJsonArray diff(long long fromScan, long long toScan);
     QJsonArray topology(long long scanId);
     QJsonArray risk(long long scanId);

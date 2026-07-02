@@ -77,6 +77,11 @@ char *pontus_registry_install(const char *registry, const char *name,
  * ports). Needs no handle — it queries the host Pontus runs on. Caller frees. */
 char *pontus_local_config_json(void);
 
+/* JSON of an asset's exposure/risk history (F-034): one point per scan the asset
+ * was seen in (oldest first), each with the composite risk, band, vuln count, open
+ * port count and up/down. Caller frees. */
+char *pontus_asset_risk_timeline_json(PontusHandle *handle, long long asset_id);
+
 /* JSON of the overview-dashboard summary (F-031): total/up/down asset counts,
  * new-since-baseline, most-exposed services and recent drift. Caller frees. */
 char *pontus_overview_json(PontusHandle *handle);

@@ -4,6 +4,7 @@
 
 #include "pontusclient.h"
 
+class RiskTimelineWidget;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -65,6 +66,7 @@ private:
     QLabel* detailHeader_ = nullptr;
     QLabel* macLabel_ = nullptr;
     QTableWidget* history_ = nullptr;
+    RiskTimelineWidget* riskTimeline_ = nullptr;
     QTextEdit* inspection_ = nullptr;
 
     // Annotation editor (F-032) for the selected asset.

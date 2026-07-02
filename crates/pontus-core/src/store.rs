@@ -173,6 +173,21 @@ pub struct RankedVuln {
     pub version_matched: bool,
 }
 
+/// One point in an asset's exposure/risk history — its state at a single scan
+/// (F-034). `risk` is the same composite score the risk view uses (its worst
+/// vulnerability at that scan, C-002); `band` is that vuln's triage band ("none"
+/// when the asset had no vulns then).
+#[derive(Debug, Clone, Serialize)]
+pub struct RiskPoint {
+    pub scan_id: i64,
+    pub at: String,
+    pub risk: f32,
+    pub band: String,
+    pub vuln_count: i64,
+    pub open_ports: i64,
+    pub up: bool,
+}
+
 /// A host ranked by vulnerability risk, with its vulnerabilities worst-first (F-015).
 #[derive(Debug, Clone, Serialize)]
 pub struct HostRisk {
@@ -877,6 +892,63 @@ impl Store {
             .collect();
         hosts.sort_by(|a, b| b.risk.total_cmp(&a.risk));
         Ok(hosts)
+    }
+
+    /// An asset's exposure/risk history (F-034): one [`RiskPoint`] per scan the
+    /// asset was observed in, oldest first. Risk at a scan is scored the same way
+    /// as the risk view — the asset's worst vulnerability that scan, CVE-deduped
+    /// (C-002) — so the timeline agrees with the risk ranking.
+    pub fn asset_risk_timeline(&self, asset_id: i64) -> Result<Vec<RiskPoint>> {
+        use crate::intel::{Vuln, band, risk_score};
+
+        let mut stmt = self.conn.prepare(
+            "SELECT o.scan_id, s.started_at, o.state
+             FROM observations o JOIN scans s ON s.id = o.scan_id
+             WHERE o.asset_id = ?1
+             ORDER BY s.started_at ASC, o.scan_id ASC",
+        )?;
+        let rows: Vec<(i64, String, String)> = stmt
+            .query_map(params![asset_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut points = Vec::with_capacity(rows.len());
+        for (scan_id, at, state_json) in rows {
+            let (up, open_ports) = serde_json::from_str::<crate::ObservationState>(&state_json)
+                .map(|s| (s.up, s.open_ports.len() as i64))
+                .unwrap_or((false, 0));
+
+            // The asset's vulnerabilities at this scan, deduped by CVE (the same
+            // collapse the risk view does — you fix a CVE once, not per port).
+            let mut vstmt = self.conn.prepare(
+                "SELECT cve_id, cvss, epss, kev, version_matched
+                 FROM vulns WHERE scan_id = ?1 AND asset_id = ?2",
+            )?;
+            let vulns = vstmt
+                .query_map(params![scan_id, asset_id], |r| {
+                    Ok(Vuln {
+                        cve_id: r.get(0)?,
+                        cvss: r.get(1)?,
+                        epss: r.get(2)?,
+                        kev: r.get::<_, i64>(3)? != 0,
+                        version_matched: r.get::<_, i64>(4)? != 0,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut seen = std::collections::HashSet::new();
+            let unique: Vec<Vuln> = vulns.into_iter().filter(|v| seen.insert(v.cve_id.clone())).collect();
+            let worst = unique.iter().max_by(|a, b| risk_score(a).total_cmp(&risk_score(b)));
+
+            points.push(RiskPoint {
+                scan_id,
+                at,
+                risk: worst.map_or(0.0, risk_score),
+                band: worst.map_or_else(|| "none".to_string(), |v| band(v).as_str().to_string()),
+                vuln_count: unique.len() as i64,
+                open_ports,
+                up,
+            });
+        }
+        Ok(points)
     }
 
     /// The topology edges recorded by a scan.
