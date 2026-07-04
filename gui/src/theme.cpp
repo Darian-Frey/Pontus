@@ -96,6 +96,8 @@ QLineEdit, QComboBox, QAbstractSpinBox, QTextEdit, QPlainTextEdit {
     background: @base@; border: 1px solid @border@; border-radius: 6px; padding: 4px 7px;
     selection-background-color: @selBg@; selection-color: @selText@;
 }
+/* Text edits are scroll areas too — square corners so their scroll bars sit clean. */
+QTextEdit, QPlainTextEdit { border-radius: 0; }
 QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus, QTextEdit:focus {
     border: 1px solid @accent@;
 }
@@ -118,9 +120,11 @@ QPushButton:pressed { background: @alt@; }
 QPushButton:disabled { color: @muted@; border-color: @border@; }
 QPushButton:focus { border-color: @accent@; }
 
+/* No border-radius on scroll-area views: a rounded QAbstractScrollArea doesn't clip
+   cleanly and lets the horizontal scroll bar draw over the last row's text. */
 QTableView, QTableWidget, QTreeView, QListWidget {
     background: @base@; alternate-background-color: @alt@;
-    gridline-color: @border@; border: 1px solid @border@; border-radius: 6px;
+    gridline-color: @border@; border: 1px solid @border@;
     selection-background-color: @selBg@; selection-color: @selText@;
     outline: none;
 }
@@ -136,14 +140,15 @@ QHeaderView::section {
 }
 QTableCornerButton::section { background: @headerBg@; border: none; }
 
-QScrollBar:vertical { background: transparent; width: 12px; margin: 0; }
-QScrollBar::handle:vertical { background: @border@; min-height: 28px; border-radius: 6px; margin: 2px; }
-QScrollBar::handle:vertical:hover { background: @muted@; }
-QScrollBar:horizontal { background: transparent; height: 12px; margin: 0; }
-QScrollBar::handle:horizontal { background: @border@; min-width: 28px; border-radius: 6px; margin: 2px; }
-QScrollBar::handle:horizontal:hover { background: @muted@; }
-QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+/* Scroll bars are only lightly recoloured — NOT resized. Overriding the scroll-bar
+   extent (width/height) via QSS makes a QAbstractScrollArea reserve one size but
+   render another, so the horizontal bar bleeds over the last row's text. Letting
+   Fusion own the geometry keeps the bar in its reserved strip; we just tint the
+   track and handle to match the theme. */
+QScrollBar { background: @base@; }
+QScrollBar::handle { background: @border@; border-radius: 3px; }
+QScrollBar::handle:hover { background: @muted@; }
+QScrollBar::add-page, QScrollBar::sub-page { background: @base@; }
 
 QSplitter::handle { background: @border@; }
 QSplitter::handle:hover { background: @accent@; }

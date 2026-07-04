@@ -298,6 +298,8 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   - *Theme* — **Dark**, **Light**, **System** (follows the OS light/dark
     preference) or **Cyber Orange** (a dark HUD/terminal look). Your choice is
     remembered between sessions.
+  - *Density* — **Comfortable** or **Compact** table row heights. Remembered
+    between sessions, as are the split position and inventory column widths.
 
 ---
 

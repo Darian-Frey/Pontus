@@ -10,10 +10,12 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSortFilterProxyModel;
+class QSplitter;
 class QStandardItemModel;
 class QTableView;
 class QTableWidget;
 class QTextEdit;
+class QCloseEvent;
 
 // The Pontus home screen (F-008): the asset inventory as a filterable table with a
 // detail pane showing the selected asset's observation history. Reads through the
@@ -25,6 +27,10 @@ public:
 
     // Open and display a store; safe to call with an empty path (no-op).
     void openDatabase(const QString& path);
+
+protected:
+    // Persist splitter + inventory column sizes on exit (F-035 tier 4).
+    void closeEvent(QCloseEvent* event) override;
 
 private slots:
     void onOpen();
@@ -51,6 +57,7 @@ private slots:
 private:
     void reload();
     void reloadViews();  // rebuild the saved-views combo from QSettings (F-030)
+    void applyDensity(const QString& density); // row heights: comfortable/compact
     void selectAssetRow(long long assetId); // select+scroll to an asset (F-035)
     void showHistory(long long assetId, const QString& identity, const QString& mac);
     // Locate a pontus-cli to drive scans (D-008): $PONTUS_CLI, then alongside the
@@ -58,6 +65,7 @@ private:
     QString findPontusCli() const;
 
     PontusClient client_;
+    QSplitter* splitter_ = nullptr;         // persisted across sessions (tier 4)
     QStandardItemModel* model_ = nullptr;
     QSortFilterProxyModel* proxy_ = nullptr;
     QTableView* table_ = nullptr;
