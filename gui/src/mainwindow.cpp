@@ -288,6 +288,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     detailHeader_->setStyleSheet(QStringLiteral("font-weight: bold;"));
     macLabel_ = new QLabel;
     macLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    enrichLabel_ = new QLabel; // ASN/owner/country/cloud (F-027); hidden until enriched
+    enrichLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    enrichLabel_->setWordWrap(true);
+    enrichLabel_->hide();
     history_ = new QTableWidget;
     history_->setColumnCount(6);
     history_->setHorizontalHeaderLabels({"Observed at", "Scan", "IP", "Up", "OS", "Open ports"});
@@ -332,6 +336,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* rightLayout = new QVBoxLayout(rightBox);
     rightLayout->addWidget(detailHeader_);
     rightLayout->addWidget(macLabel_);
+    rightLayout->addWidget(enrichLabel_);
     rightLayout->addWidget(annBox);
     rightLayout->addWidget(history_, 3);
     rightLayout->addWidget(new QLabel(QStringLiteral("Risk timeline (hover a bar)")));
@@ -726,6 +731,9 @@ void MainWindow::reload() {
     history_->setRowCount(0);
     detailHeader_->setText(QStringLiteral("Select an asset"));
     macLabel_->clear();
+    if (enrichLabel_) {
+        enrichLabel_->hide();
+    }
     if (riskTimeline_) {
         riskTimeline_->setPoints({});
     }
@@ -848,6 +856,34 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
 
     // Risk timeline (F-034): exposure/risk charted across the asset's scans.
     riskTimeline_->setPoints(client_.assetRiskTimeline(assetId));
+
+    // Enrichment (F-027): ASN / owner / country / cloud for a public IP. Hidden
+    // when the asset has not been enriched (e.g. a private-IP LAN host).
+    const QJsonObject enr = client_.enrichment(assetId);
+    if (enr.isEmpty()) {
+        enrichLabel_->hide();
+    } else {
+        QStringList parts;
+        const QJsonValue asn = enr.value(QStringLiteral("asn"));
+        const QString owner = enr.value(QStringLiteral("asn_name")).toString();
+        if (asn.isDouble()) {
+            parts << (owner.isEmpty() ? QStringLiteral("AS%1").arg(asn.toInteger())
+                                      : QStringLiteral("AS%1 %2").arg(asn.toInteger()).arg(owner));
+        } else if (!owner.isEmpty()) {
+            parts << owner;
+        }
+        const QString country = enr.value(QStringLiteral("country")).toString();
+        if (!country.isEmpty()) {
+            parts << country;
+        }
+        const QString cloud = enr.value(QStringLiteral("cloud")).toString();
+        if (!cloud.isEmpty()) {
+            parts << cloud;
+        }
+        enrichLabel_->setText(QStringLiteral("Network: %1").arg(
+            parts.isEmpty() ? QStringLiteral("—") : parts.join(QStringLiteral(" · "))));
+        enrichLabel_->show();
+    }
 
     // Deep-inspection findings for the newest observation (history is newest-first).
     const QString inspection =

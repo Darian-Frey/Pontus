@@ -67,6 +67,7 @@ private:
     bool applyingView_ = false;             // guard: suppress combo reset while applying a view
     QLabel* detailHeader_ = nullptr;
     QLabel* macLabel_ = nullptr;
+    QLabel* enrichLabel_ = nullptr; // ASN/owner/country/cloud (F-027)
     QTableWidget* history_ = nullptr;
     RiskTimelineWidget* riskTimeline_ = nullptr;
     QTextEdit* inspection_ = nullptr;
