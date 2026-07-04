@@ -40,6 +40,7 @@ add_executable(pontus-gui
     src/timelinedialog.cpp
     src/risktimelinewidget.cpp
     src/commandpalette.cpp
+    src/theme.cpp
     src/topologyview.cpp
     src/topologydialog.cpp
     src/pontusclient.cpp

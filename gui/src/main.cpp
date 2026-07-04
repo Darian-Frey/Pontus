@@ -7,6 +7,7 @@
 
 #include "mainwindow.h"
 #include "pontusclient.h"
+#include "theme.h"
 
 // Headless self-test: open a store through the shim, print a summary, exit. Lets
 // the GUI's FFI/JSON path be verified without a display (CI / sandbox):
@@ -66,6 +67,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("Pontus"));
     QApplication::setApplicationName(QStringLiteral("pontus-gui"));
+    theme::ThemeManager::instance().applyInitial(); // apply the persisted theme
     MainWindow window;
     // Optional positional argument: a database to open on launch.
     const QStringList args = QApplication::arguments();
