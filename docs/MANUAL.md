@@ -251,11 +251,12 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   smart filter (SSH, HTTP, HTTPS, RDP, SNMP, Linux, Windows) or one of your own.
   **Save view…** stores the current filter under a name; **Delete** removes it.
   Your views persist across sessions.
-- **Detail pane** — the selected asset's identity, its MAC, an **Annotations**
-  editor (tags/owner/note + Save — F-032), the full observation history (per scan:
-  IP, up/down, OS, open ports), a **Risk timeline** chart (F-034 — one bar per
-  scan, coloured by triage band; hover for detail), and a **Deep inspection** panel
-  showing the latest observation's TLS/web-tech findings.
+- **Detail pane** — the selected asset's identity, its MAC, a **Network** line
+  (F-027 — ASN / owner / country / cloud, shown for enriched public-IP assets), an
+  **Annotations** editor (tags/owner/note + Save — F-032), the full observation
+  history (per scan: IP, up/down, OS, open ports), a **Risk timeline** chart (F-034
+  — one bar per scan, coloured by triage band; hover for detail), and a **Deep
+  inspection** panel showing the latest observation's TLS/web-tech findings.
 
 ### Menus
 

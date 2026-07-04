@@ -350,6 +350,19 @@ pub unsafe extern "C" fn pontus_annotation_json(handle: *mut PontusHandle, asset
     })
 }
 
+/// JSON of an asset's enrichment (F-027): `{"asset_id":…,"ip":…,"asn":…,
+/// "asn_name":…,"country":…,"cloud":…,"updated_at":…}`, or `null` if the asset has
+/// not been enriched. Caller frees.
+///
+/// # Safety
+/// `handle` must be a valid handle from [`pontus_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_enrichment_json(handle: *mut PontusHandle, asset_id: i64) -> *mut c_char {
+    with_handle(handle, |h| {
+        serde_json::to_string(&h.store.enrichment_for_asset(asset_id).ok()?).ok()
+    })
+}
+
 /// JSON of the local machine's own network configuration (F-036): interfaces
 /// (IP/MAC/netmask) and listening ports. Needs no handle — it queries the host
 /// Pontus runs on, not the store.
@@ -451,6 +464,15 @@ mod tests {
             ..Default::default()
         };
         store.record_finding(s1, &finding).unwrap();
+        // Enrichment for the asset (F-027).
+        let enr = pontus_core::enrich::Enrichment {
+            asn: Some(13335),
+            asn_name: Some("CLOUDFLARENET".to_string()),
+            country: Some("US".to_string()),
+            prefix: Some("1.1.1.0/24".to_string()),
+            cloud: Some("Cloudflare".to_string()),
+        };
+        store.record_enrichment(1, "1.1.1.1", &enr).unwrap();
     }
 
     fn read_and_free(ptr: *mut c_char) -> String {
@@ -585,6 +607,11 @@ mod tests {
         let ann = read_and_free(unsafe { pontus_annotation_json(handle, 1) });
         assert!(ann.contains("\"prod\"") && ann.contains("\"critical\"") && ann.contains("netops"),
                 "annotation JSON: {ann}");
+
+        // Enrichment read (F-027): the seeded ASN/owner/country/cloud round-trips.
+        let enr = read_and_free(unsafe { pontus_enrichment_json(handle, 1) });
+        assert!(enr.contains("13335") && enr.contains("CLOUDFLARENET") && enr.contains("Cloudflare"),
+                "enrichment JSON: {enr}");
         // The annotation rides the asset summary too.
         let assets2 = read_and_free(unsafe { pontus_assets_json(handle) });
         assert!(assets2.contains("netops") && assets2.contains("patch Sundays"),

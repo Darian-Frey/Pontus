@@ -162,6 +162,19 @@ QJsonObject PontusClient::annotation(long long assetId) {
     return obj;
 }
 
+QJsonObject PontusClient::enrichment(long long assetId) {
+    if (!handle_) {
+        return {};
+    }
+    char* json = pontus_enrichment_json(handle_, assetId);
+    if (!json) {
+        return {};
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(QByteArray(json)).object(); // "null" → {}
+    pontus_string_free(json);
+    return obj;
+}
+
 bool PontusClient::setAnnotation(long long assetId, const QString& tags, const QString& note,
                                  const QString& owner) {
     if (!handle_) {

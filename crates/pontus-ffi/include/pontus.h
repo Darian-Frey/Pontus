@@ -96,6 +96,10 @@ bool pontus_set_annotation(PontusHandle *handle, long long asset_id,
  * "null" if none is set. Caller frees. */
 char *pontus_annotation_json(PontusHandle *handle, long long asset_id);
 
+/* JSON of an asset's enrichment ({asn, asn_name, country, cloud, ip, updated_at})
+ * or the literal "null" if the asset has not been enriched (F-027). Caller frees. */
+char *pontus_enrichment_json(PontusHandle *handle, long long asset_id);
+
 /* Designate a scan as the baseline to diff against. Returns true on success. */
 bool pontus_set_baseline(PontusHandle *handle, long long scan_id);
 

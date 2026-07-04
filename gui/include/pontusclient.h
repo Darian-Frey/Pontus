@@ -52,6 +52,8 @@ public:
 
     // Asset annotations (F-032): tags/note/owner on a durable asset.
     QJsonObject annotation(long long assetId); // empty object if none set
+    // Asset enrichment (F-027): ASN/owner/country/cloud. Empty if not enriched.
+    QJsonObject enrichment(long long assetId);
     bool setAnnotation(long long assetId, const QString& tags, const QString& note,
                        const QString& owner);
 
