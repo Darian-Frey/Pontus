@@ -36,6 +36,7 @@ private slots:
     void onOpen();
     void onRefresh();
     void onNewScan();
+    void onDeepScan();
     void onDiff();
     void onHeatmap();
     void onTopology();

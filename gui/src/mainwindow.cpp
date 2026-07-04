@@ -284,6 +284,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     QAction* newScanAct = scanMenu->addAction(QStringLiteral("&New scan…"));
     newScanAct->setShortcut(QKeySequence::New);
     connect(newScanAct, &QAction::triggered, this, &MainWindow::onNewScan);
+    QAction* deepScanAct = scanMenu->addAction(QStringLiteral("&Deep scan…"));
+    connect(deepScanAct, &QAction::triggered, this, &MainWindow::onDeepScan);
 
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
     QAction* paletteAct = viewMenu->addAction(QStringLiteral("&Command palette…"));
@@ -588,6 +590,19 @@ void MainWindow::onNewScan() {
     ScanDialog dialog(cli, defaultDb, this);
     dialog.exec();
     // If a scan completed, open/reload the store it wrote into.
+    const QString scanned = dialog.scannedDatabase();
+    if (!scanned.isEmpty()) {
+        openDatabase(scanned);
+    }
+}
+
+void MainWindow::onDeepScan() {
+    // Same dialog, opened in deep-scan mode (F-038).
+    const QString cli = findPontusCli();
+    const QString defaultDb = client_.isOpen() ? client_.dbPath() : QStringLiteral("pontus.db");
+    ScanDialog dialog(cli, defaultDb, this);
+    dialog.presetDeep();
+    dialog.exec();
     const QString scanned = dialog.scannedDatabase();
     if (!scanned.isEmpty()) {
         openDatabase(scanned);

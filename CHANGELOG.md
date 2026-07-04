@@ -15,6 +15,10 @@ are complete and Phase 3 (Intelligence) is in progress; everything below is on
 
 ### Added
 
+#### Phase 6 — network hygiene toolkit
+
+- Targeted deep scan (F-038): `pontus-cli deepscan <target>` runs the full battery against a single host in one pass — all TCP (`-`) + a curated common-UDP set, native service/version + OS detection, TLS/web deep inspection (`--inspect`), vulnerability assessment (`--assess-vulns`), traceroute, plugins, and public-IP enrichment (F-027) — recorded as ordinary observations. It's a curated composition over the existing scan engine (a `ScanArgs::deep` preset over `run_scan`), not a new one; scope defaults to the target and stays enforced (F-007). In the GUI, **Scan ▸ Deep scan…** opens the New-scan dialog in deep mode (a "Deep scan" checkbox that greys the granular fields and shells out to `deepscan` with live output). OS fingerprint and traceroute populate only with `CAP_NET_RAW`.
+
 #### Phase 5 — GUI interface tier
 
 - Command palette / keyboard workflow (F-035): **View ▸ Command palette… (Ctrl+Shift+P)** — a VS Code-style launcher. Type to filter (case-insensitive over title + hint), Up/Down to move, Enter to run, Esc to cancel. It aggregates every common action (New scan, Open, Refresh, Export), every view (overview, time-travel, drift, heatmap, topology, risk, findings, local config, registry), every filter (all-assets, the built-in smart filters and the user's saved views) and a "Go to asset: …" entry per asset (which clears the filter and selects/scrolls to that row) — so the common workflow is reachable without the mouse. A pure keyboard layer over existing actions (no core/FFI change).

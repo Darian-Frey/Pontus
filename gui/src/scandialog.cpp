@@ -66,6 +66,10 @@ ScanDialog::ScanDialog(QString cliPath, const QString& defaultDb, QWidget* paren
     detector_->addItem(QStringLiteral("nmap -sV (your install)"));
     assessVulns_ = new QCheckBox(QStringLiteral("Assess vulnerabilities (CVE/EPSS/KEV) — hits the network"));
     inspect_ = new QCheckBox(QStringLiteral("Deep-inspect TLS / HTTP on open ports"));
+    deep_ = new QCheckBox(QStringLiteral("Deep scan — full battery on one host (all ports, OS, TLS/web, vulns, traceroute)"));
+    deep_->setToolTip(QStringLiteral(
+        "Runs `deepscan` against the target — presets everything, so the port, "
+        "detector and inspection fields below are ignored."));
 
     db_ = new QLineEdit(defaultDb);
     auto* browse = new QPushButton(QStringLiteral("Browse…"));
@@ -106,9 +110,19 @@ ScanDialog::ScanDialog(QString cliPath, const QString& defaultDb, QWidget* paren
     form->addRow(QStringLiteral("Database"), dbRow);
     form->addRow(QStringLiteral("Plugins"), pluginsRow);
     form->addRow(QStringLiteral("Operator"), operator_);
+    form->addRow(QString(), deep_);
     form->addRow(QString(), assessVulns_);
     form->addRow(QString(), inspect_);
     form->addRow(QString(), noRdns_);
+
+    // In deep mode the granular fields are preset by `deepscan`, so grey them out.
+    connect(deep_, &QCheckBox::toggled, this, [this](bool on) {
+        for (QWidget* w : {static_cast<QWidget*>(tcpPorts_), static_cast<QWidget*>(topPorts_),
+                           static_cast<QWidget*>(udpPorts_), static_cast<QWidget*>(detector_),
+                           static_cast<QWidget*>(assessVulns_), static_cast<QWidget*>(inspect_)}) {
+            w->setEnabled(!on);
+        }
+    });
 
     auto* scopeNote = new QLabel(
         QStringLiteral("Scope is enforced before any packet is sent (F-007); it cannot be disabled."));
@@ -160,11 +174,19 @@ void ScanDialog::onBrowseDb() {
     }
 }
 
+void ScanDialog::presetDeep() {
+    setWindowTitle(QStringLiteral("Deep scan"));
+    deep_->setChecked(true);
+    targets_->setFocus();
+}
+
 void ScanDialog::onRun() {
     const QString targets = targets_->text().trimmed();
     const QString scope = scope_->text().trimmed();
     const QString db = db_->text().trimmed();
-    if (targets.isEmpty() || scope.isEmpty() || db.isEmpty()) {
+    // Deep scan defaults its scope to the target, so scope isn't required there.
+    const bool deep = deep_->isChecked();
+    if (targets.isEmpty() || db.isEmpty() || (!deep && scope.isEmpty())) {
         output_->appendPlainText(QStringLiteral(
             "Targets, scope and database are all required. Scope is mandatory — "
             "nothing is scanned outside it."));
@@ -172,39 +194,52 @@ void ScanDialog::onRun() {
     }
 
     QStringList args;
-    args << QStringLiteral("scan") << targets << QStringLiteral("--scope") << scope
-         << QStringLiteral("--db") << db;
-    const QString tcp = tcpPorts_->text().trimmed();
-    if (!tcp.isEmpty()) {
-        args << QStringLiteral("--ports") << tcp;
-    }
-    const QString top = topPorts_->text().trimmed();
-    if (!top.isEmpty()) {
-        args << QStringLiteral("--top-ports") << top;
-    }
-    const QString udp = udpPorts_->text().trimmed();
-    if (!udp.isEmpty()) {
-        args << QStringLiteral("--udp-ports") << udp;
-    }
-    if (detector_->currentIndex() == 1) {
-        args << QStringLiteral("--detector") << QStringLiteral("nmap");
-    }
-    if (assessVulns_->isChecked()) {
-        args << QStringLiteral("--assess-vulns");
-    }
-    if (inspect_->isChecked()) {
-        args << QStringLiteral("--inspect");
-    }
     const QString op = operator_->text().trimmed();
-    if (!op.isEmpty()) {
-        args << QStringLiteral("--operator") << op;
-    }
-    if (noRdns_->isChecked()) {
-        args << QStringLiteral("--no-rdns");
-    }
     const QString plugins = plugins_->text().trimmed();
-    if (!plugins.isEmpty()) {
-        args << QStringLiteral("--plugins") << plugins;
+    if (deep) {
+        // Deep scan: one host, everything preset by the CLI. Scope stays explicit
+        // (defaults to the target) so the F-007 safety boundary is always stated.
+        args << QStringLiteral("deepscan") << targets << QStringLiteral("--db") << db
+             << QStringLiteral("--scope") << (scope.isEmpty() ? targets : scope);
+        if (!plugins.isEmpty()) {
+            args << QStringLiteral("--plugins") << plugins;
+        }
+        if (!op.isEmpty()) {
+            args << QStringLiteral("--operator") << op;
+        }
+    } else {
+        args << QStringLiteral("scan") << targets << QStringLiteral("--scope") << scope
+             << QStringLiteral("--db") << db;
+        const QString tcp = tcpPorts_->text().trimmed();
+        if (!tcp.isEmpty()) {
+            args << QStringLiteral("--ports") << tcp;
+        }
+        const QString top = topPorts_->text().trimmed();
+        if (!top.isEmpty()) {
+            args << QStringLiteral("--top-ports") << top;
+        }
+        const QString udp = udpPorts_->text().trimmed();
+        if (!udp.isEmpty()) {
+            args << QStringLiteral("--udp-ports") << udp;
+        }
+        if (detector_->currentIndex() == 1) {
+            args << QStringLiteral("--detector") << QStringLiteral("nmap");
+        }
+        if (assessVulns_->isChecked()) {
+            args << QStringLiteral("--assess-vulns");
+        }
+        if (inspect_->isChecked()) {
+            args << QStringLiteral("--inspect");
+        }
+        if (!op.isEmpty()) {
+            args << QStringLiteral("--operator") << op;
+        }
+        if (noRdns_->isChecked()) {
+            args << QStringLiteral("--no-rdns");
+        }
+        if (!plugins.isEmpty()) {
+            args << QStringLiteral("--plugins") << plugins;
+        }
     }
 
     output_->clear();

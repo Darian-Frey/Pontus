@@ -36,6 +36,25 @@ struct Cli {
 enum Command {
     /// Discover live hosts in a target range and record assets + observations.
     Scan(ScanArgs),
+    /// Run the full battery against a single host (F-038): all TCP + common UDP
+    /// ports, service/version + OS, TLS/web deep inspection, vulnerability
+    /// assessment, traceroute, plugins, and (public-IP) enrichment — one thorough
+    /// pass, recorded as ordinary observations. Thorough, so slower than `scan`.
+    Deepscan {
+        /// Target host (IPv4/IPv6 or a resolvable hostname).
+        target: String,
+        /// Authorised scope (repeatable). Defaults to the target if omitted (F-007).
+        #[arg(long = "scope", value_name = "CIDR|IP")]
+        scope: Vec<String>,
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+        /// Operator name, recorded in the audit log.
+        #[arg(long)]
+        operator: Option<String>,
+        /// Directory of plugins to run against the host (F-020).
+        #[arg(long, value_name = "DIR")]
+        plugins: Option<String>,
+    },
     /// List the assets currently in the store.
     Assets {
         #[arg(long, default_value = "pontus.db")]
@@ -434,6 +453,9 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Scan(args) => run_scan(args).await,
+        Command::Deepscan { target, scope, db, operator, plugins } => {
+            run_deepscan(target, scope, db, operator, plugins).await
+        }
         Command::Assets { db } => list_assets(&db),
         Command::Overview { db } => print_overview(&db),
         Command::Annotate { asset, db, tags, note, owner, clear } => {
@@ -845,6 +867,71 @@ async fn run_scan(args: ScanArgs) -> Result<(), Box<dyn std::error::Error>> {
     );
     if args.assess_vulns {
         print_risk(&store, scan_id)?;
+    }
+    Ok(())
+}
+
+impl ScanArgs {
+    /// Deep-scan presets for one target (F-038): everything on. A curated
+    /// composition, not a new engine — all TCP + common UDP ports, both
+    /// detectors' native path, deep inspection, vulnerability assessment,
+    /// traceroute and plugins.
+    fn deep(target: String, scope: Vec<String>, db: String, operator: Option<String>, plugins: Option<String>) -> Self {
+        ScanArgs {
+            targets: target,
+            scope,
+            db,
+            operator,
+            discovery_timeout_ms: 1000,
+            ports: "-".to_string(), // all TCP; only responding ports get the deep pass
+            top_ports: None,
+            sweep_timeout_ms: 800,
+            timeout_ms: 400,
+            banner_timeout_ms: 500,
+            no_rdns: false,
+            detector: DetectorKind::Native,
+            assess_vulns: true,
+            os_detector: OsDetectorKind::Native,
+            os_corpus: None,
+            web_corpus: None,
+            inspect: true,
+            inspect_timeout_ms: 5000,
+            no_traceroute: false,
+            max_hops: 30,
+            trace_timeout_ms: 500,
+            // A curated common-UDP set (services with clean-room probes + well-known ports).
+            udp_ports: Some("53,67,69,123,137,138,161,162,500,514,520,623,1900,4500,5353".to_string()),
+            udp_timeout_ms: 1000,
+            udp_retries: 2,
+            plugins,
+        }
+    }
+}
+
+/// F-038: run the full deep-scan battery against one host, then enrich a public IP.
+async fn run_deepscan(
+    target: String,
+    scope: Vec<String>,
+    db: String,
+    operator: Option<String>,
+    plugins: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Scope defaults to the target (a single-host deep scan can only reach it).
+    let scope = if scope.is_empty() { vec![target.clone()] } else { scope };
+    println!("Deep scan of {target} — all TCP + common UDP, service/OS, TLS/web, vulns, traceroute…");
+    run_scan(ScanArgs::deep(target.clone(), scope, db.clone(), operator, plugins)).await?;
+
+    // Enrichment (F-027) for a public-IP target — a no-op for private/LAN hosts.
+    if let Ok(ip) = target.parse::<IpAddr>() {
+        let store = Store::open(&db)?;
+        let ip_str = ip.to_string();
+        if let Some(asset) = store.list_assets()?.into_iter().find(|a| a.last_ip.as_deref() == Some(&ip_str)) {
+            let e = pontus_core::enrich::enrich_ip(ip, Duration::from_secs(3))?;
+            if !e.is_empty() {
+                store.record_enrichment(asset.id, &ip_str, &e)?;
+                println!("enrichment: {}", fmt_enrichment(&e));
+            }
+        }
     }
     Ok(())
 }

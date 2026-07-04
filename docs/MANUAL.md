@@ -126,6 +126,17 @@ Timeouts (`--discovery-timeout-ms`, `--sweep-timeout-ms`, `--timeout-ms`,
 `--trace-timeout-ms`) and `--os-corpus`/`--web-corpus` (JSON files layered over the
 built-in signature sets) tune the pass.
 
+**Deep scan a single host** — `pontus-cli deepscan <target>` turns *everything* on
+in one pass: all TCP + common UDP ports, service/version + OS, TLS/web deep
+inspection, vulnerability assessment, traceroute, plugins and (public-IP)
+enrichment. Scope defaults to the target (still enforced). It's thorough, so slower
+than a targeted `scan`. In the desktop app: **Scan ▸ Deep scan…**.
+
+```bash
+pontus-cli deepscan 192.168.1.10          # full battery against one host
+pontus-cli deepscan example.com --plugins ./plugins
+```
+
 ### 3.2 Inventory & drift — `assets`, `diff`
 
 ```bash
@@ -276,6 +287,8 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
 - **Scan** — *New scan…*: a dialog with a mandatory **scope** field, targets,
   TCP/UDP ports, top-ports, detector, assess-vulns, deep-inspect, a **Plugins**
   directory, and live output. Scan profiles are saveable (persisted via QSettings).
+  *Deep scan…* opens the same dialog in deep mode (F-038) — the full battery
+  against one host.
 - **View**
   - *Command palette…* (Ctrl+Shift+P) — a keyboard-driven launcher: type to filter,
     Up/Down to move, Enter to run. Reaches every action, view and saved filter, plus
