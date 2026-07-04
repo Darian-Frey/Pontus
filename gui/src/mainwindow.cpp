@@ -18,6 +18,9 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDesktopServices>
+#include <QDir>
+#include <QTextDocument>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QInputDialog>
@@ -40,6 +43,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
 #include <QSortFilterProxyModel>
@@ -52,6 +56,7 @@
 #include <QTableView>
 #include <QTableWidget>
 #include <QTextEdit>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace {
@@ -361,6 +366,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     exportAct->setIcon(st->standardIcon(QStyle::SP_DialogSaveButton));
     quitAct->setIcon(st->standardIcon(QStyle::SP_DialogCloseButton));
     newScanAct->setIcon(st->standardIcon(QStyle::SP_FileDialogNewFolder));
+
+    QMenu* helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
+    QAction* manualAct = helpMenu->addAction(QStringLiteral("&Manual"));
+    manualAct->setShortcut(QKeySequence::HelpContents); // F1
+    manualAct->setIcon(st->standardIcon(QStyle::SP_DialogHelpButton));
+    connect(manualAct, &QAction::triggered, this, &MainWindow::onManual);
+    QAction* aboutAct = helpMenu->addAction(QStringLiteral("&About Pontus…"));
+    aboutAct->setIcon(st->standardIcon(QStyle::SP_MessageBoxInformation));
+    connect(aboutAct, &QAction::triggered, this, &MainWindow::onAbout);
 
     // Left: filter box over the asset table (the F-029 workhorse, first cut).
     filter_ = new QLineEdit;
@@ -824,6 +838,78 @@ QString MainWindow::findPontusCli() const {
         }
     }
     return QStandardPaths::findExecutable(QStringLiteral("pontus-cli"));
+}
+
+QString MainWindow::findManual() const {
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        appDir + QStringLiteral("/../../docs/MANUAL.md"),      // dev: gui/build → repo/docs
+        appDir + QStringLiteral("/docs/MANUAL.md"),            // installed alongside
+        appDir + QStringLiteral("/../share/pontus/MANUAL.md"), // installed (share)
+        appDir + QStringLiteral("/../doc/pontus/MANUAL.md"),
+    };
+    for (const QString& candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (info.exists()) {
+            return info.absoluteFilePath();
+        }
+    }
+    return {};
+}
+
+void MainWindow::onManual() {
+    const QString path = findManual();
+    if (path.isEmpty()) {
+        statusBar()->showMessage(QStringLiteral("Manual not found (docs/MANUAL.md)."));
+        return;
+    }
+    // Render the Markdown to a self-contained HTML file and open that: browsers are
+    // the default handler for .html (a raw .md opens in a text editor and wouldn't
+    // render). Conversion is offline via QTextDocument — no extra dependency.
+    QFile md(path);
+    if (!md.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path)); // fallback: hand it to the OS
+        return;
+    }
+    const QString markdown = QString::fromUtf8(md.readAll());
+    md.close();
+
+    QTextDocument doc;
+    doc.setMarkdown(markdown, QTextDocument::MarkdownDialectGitHub);
+    QString html = doc.toHtml();
+    // Inject readability CSS (theme-neutral, works on the browser's own background).
+    const QString css = QStringLiteral(
+        "<style>body{max-width:900px;margin:24px auto;padding:0 18px;"
+        "font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;line-height:1.55;}"
+        "pre,code{background:rgba(127,127,127,0.14);border-radius:4px;}"
+        "pre{padding:10px;overflow:auto;}"
+        "table{border-collapse:collapse;}"
+        "th,td{border:1px solid rgba(127,127,127,0.45);padding:4px 9px;}</style>");
+    html.replace(QStringLiteral("</head>"), css + QStringLiteral("</head>"));
+
+    const QString out = QDir(QDir::tempPath()).filePath(QStringLiteral("pontus-manual.html"));
+    QFile f(out);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path)); // fallback
+        return;
+    }
+    f.write(html.toUtf8());
+    f.close();
+    QDesktopServices::openUrl(QUrl::fromLocalFile(out));
+}
+
+void MainWindow::onAbout() {
+    QMessageBox::about(
+        this, QStringLiteral("About Pontus"),
+        QStringLiteral(
+            "<h3>Pontus %1</h3>"
+            "<p>A GUI-native network scanner and asset-inventory platform — a modern, "
+            "stateful successor to Nmap/Zenmap.</p>"
+            "<p>Pontus treats the <b>asset</b> as the durable thing and a scan as an "
+            "event against it: it keeps history, surfaces drift, ranks vulnerabilities "
+            "by exploitability, and runs unattended.</p>"
+            "<p><a href='https://github.com/Darian-Frey/Pontus'>github.com/Darian-Frey/Pontus</a></p>")
+            .arg(client_.version()));
 }
 
 void MainWindow::onFilterChanged(const QString& text) {

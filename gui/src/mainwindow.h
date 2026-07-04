@@ -53,6 +53,8 @@ private slots:
     void onSaveView();
     void onDeleteView();
     void onCommandPalette();
+    void onAbout();
+    void onManual();
 
 private:
     void reload();
@@ -63,6 +65,8 @@ private:
     // Locate a pontus-cli to drive scans (D-008): $PONTUS_CLI, then alongside the
     // GUI / the dev target dir, then PATH. Empty if none found.
     QString findPontusCli() const;
+    // Locate docs/MANUAL.md next to the binary or in the dev tree; empty if absent.
+    QString findManual() const;
 
     PontusClient client_;
     QSplitter* splitter_ = nullptr;         // persisted across sessions (tier 4)
