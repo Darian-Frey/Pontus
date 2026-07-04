@@ -112,6 +112,10 @@ enum Command {
         /// Per-lookup DNS timeout, seconds.
         #[arg(long, default_value_t = 3)]
         timeout_s: u64,
+        /// Also look up WHOIS ownership (netname/org/abuse) via the user's `whois`.
+        /// Off by default — WHOIS servers rate-limit, so opt in for a bulk enrich.
+        #[arg(long)]
+        whois: bool,
     },
     /// Export a scan as JSON, SARIF 2.1 or CSV (F-023).
     Export {
@@ -437,7 +441,7 @@ async fn main() -> ExitCode {
         Command::Findings { db, scan } => run_findings(&db, scan),
         Command::Packages { db, scan } => run_packages(&db, scan),
         Command::ImportNmap { file, db, operator } => run_import_nmap(&file, &db, operator),
-        Command::Enrich { db, ip, timeout_s } => run_enrich(&db, ip, timeout_s),
+        Command::Enrich { db, ip, timeout_s, whois } => run_enrich(&db, ip, timeout_s, whois),
         Command::Export { db, scan, format, output } => run_export(&db, scan, format, output),
         Command::Diff { db, from, to, all } => run_diff(&db, from, to, all),
         Command::Tls(args) => run_tls(args),
@@ -1066,14 +1070,28 @@ fn run_findings(db: &str, scan: Option<i64>) -> Result<(), Box<dyn std::error::E
 }
 
 /// Tag assets (or a single IP) with ASN / owner / country / cloud (F-027).
-fn run_enrich(db: &str, ip: Option<String>, timeout_s: u64) -> Result<(), Box<dyn std::error::Error>> {
+fn run_enrich(
+    db: &str,
+    ip: Option<String>,
+    timeout_s: u64,
+    whois: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use pontus_core::enrich::{enrich_ip, whois_ip};
     let timeout = Duration::from_secs(timeout_s.max(1));
+
+    // Cymru ASN/geo/cloud, plus WHOIS ownership when --whois is set.
+    let lookup = |addr: IpAddr| -> Result<_, Box<dyn std::error::Error>> {
+        let mut e = enrich_ip(addr, timeout)?;
+        if whois {
+            e = e.with_whois(whois_ip(addr, timeout)?);
+        }
+        Ok(e)
+    };
 
     // Single-IP mode: look up and print, no store.
     if let Some(ip) = ip {
         let addr: IpAddr = ip.parse().map_err(|_| format!("invalid IP: {ip}"))?;
-        let e = pontus_core::enrich::enrich_ip(addr, timeout)?;
-        println!("{ip}: {}", fmt_enrichment(&e));
+        println!("{ip}: {}", fmt_enrichment(&lookup(addr)?));
         return Ok(());
     }
 
@@ -1084,7 +1102,7 @@ fn run_enrich(db: &str, ip: Option<String>, timeout_s: u64) -> Result<(), Box<dy
         let Some(ip) = a.last_ip.as_deref().and_then(|s| s.parse::<IpAddr>().ok()) else {
             continue;
         };
-        let e = pontus_core::enrich::enrich_ip(ip, timeout)?;
+        let e = lookup(ip)?;
         if e.is_empty() {
             continue; // private/reserved or nothing found
         }
@@ -1113,6 +1131,15 @@ fn fmt_enrichment(e: &pontus_core::enrich::Enrichment) -> String {
     }
     if let Some(cloud) = &e.cloud {
         parts.push(format!("cloud: {cloud}"));
+    }
+    if let Some(org) = &e.whois_org {
+        parts.push(format!("org: {org}"));
+    }
+    if let Some(netname) = &e.whois_netname {
+        parts.push(format!("net: {netname}"));
+    }
+    if let Some(abuse) = &e.whois_abuse {
+        parts.push(format!("abuse: {abuse}"));
     }
     parts.join("  ")
 }
