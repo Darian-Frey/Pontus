@@ -8,11 +8,13 @@
 #include "overviewdialog.h"
 #include "riskdialog.h"
 #include "risktimelinewidget.h"
+#include "theme.h"
 #include "timelinedialog.h"
 #include "scandialog.h"
 #include "topologydialog.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -236,6 +238,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     QAction* registryAct = viewMenu->addAction(QStringLiteral("&Plugin registry…"));
     connect(registryAct, &QAction::triggered, this, &MainWindow::onRegistry);
 
+    // Theme submenu (interface polish): Dark / Light / System, persisted.
+    viewMenu->addSeparator();
+    QMenu* themeMenu = viewMenu->addMenu(QStringLiteral("&Theme"));
+    auto* themeGroup = new QActionGroup(this);
+    themeGroup->setExclusive(true);
+    const QString activeTheme = theme::ThemeManager::instance().currentId();
+    for (const theme::ThemeInfo& t : theme::ThemeManager::instance().themes()) {
+        QAction* act = themeMenu->addAction(t.name);
+        act->setCheckable(true);
+        act->setChecked(t.id == activeTheme);
+        themeGroup->addAction(act);
+        connect(act, &QAction::triggered, this,
+                [id = t.id] { theme::ThemeManager::instance().setTheme(id); });
+    }
+
     // Left: filter box over the asset table (the F-029 workhorse, first cut).
     filter_ = new QLineEdit;
     filter_->setPlaceholderText(QStringLiteral("Filter assets… (identity, hostname, IP, service, tag, owner)"));
@@ -305,7 +322,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     // Right: detail pane — selected asset's observation history.
     detailHeader_ = new QLabel(QStringLiteral("Select an asset"));
-    detailHeader_->setStyleSheet(QStringLiteral("font-weight: bold;"));
+    detailHeader_->setObjectName(QStringLiteral("assetTitle")); // styled by the theme QSS
     macLabel_ = new QLabel;
     macLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     enrichLabel_ = new QLabel; // ASN/owner/country/cloud (F-027); hidden until enriched
@@ -371,9 +388,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     rightLayout->addWidget(enrichLabel_);
     rightLayout->addWidget(annBox);
     rightLayout->addWidget(history_, 3);
-    rightLayout->addWidget(new QLabel(QStringLiteral("Risk timeline (hover a bar)")));
+    auto* riskHeading = new QLabel(QStringLiteral("Risk timeline (hover a bar)"));
+    riskHeading->setObjectName(QStringLiteral("sectionHeading"));
+    rightLayout->addWidget(riskHeading);
     rightLayout->addWidget(riskTimeline_);
-    rightLayout->addWidget(new QLabel(QStringLiteral("Deep inspection (latest)")));
+    auto* inspHeading = new QLabel(QStringLiteral("Deep inspection (latest)"));
+    inspHeading->setObjectName(QStringLiteral("sectionHeading"));
+    rightLayout->addWidget(inspHeading);
     rightLayout->addWidget(inspection_, 1);
 
     auto* splitter = new QSplitter;

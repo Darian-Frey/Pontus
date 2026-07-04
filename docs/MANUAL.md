@@ -295,6 +295,9 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   - *Plugin findings…* (Ctrl+F) — a scan's findings, severity-coloured/sortable.
   - *Local network config…* (Ctrl+L) — this machine's interfaces and listening ports.
   - *Plugin registry…* — browse a signed registry and install plugins (§7.4).
+  - *Theme* — **Dark**, **Light**, **System** (follows the OS light/dark
+    preference) or **Cyber Orange** (a dark HUD/terminal look). Your choice is
+    remembered between sessions.
 
 ---
 
