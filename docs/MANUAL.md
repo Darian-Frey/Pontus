@@ -177,9 +177,10 @@ pontus-cli enrich --ip 1.1.1.1          # one-off lookup, printed (no store)
 pontus-cli enrich [--db …]              # tag every public-IP asset in the store
 ```
 
-Tags a public IP with its **ASN, network owner, country and cloud provider** (AWS/
-GCP/Azure/…). Data comes from Team Cymru's IP-to-ASN over DNS via your `dig` — no
-GeoIP dataset is bundled. Private/reserved IPs are skipped.
+Tags a public IP (IPv4 **or IPv6**) with its **ASN, network owner, country and
+cloud provider** (AWS/GCP/Azure/…). Data comes from Team Cymru's IP-to-ASN over DNS
+via your `dig` — no GeoIP dataset is bundled. Private/reserved/link-local addresses
+are skipped. Enrichment is shown in the desktop app's asset detail pane.
 
 ### 3.6 Credentialed scanning — `ssh-inventory`, `packages`
 
