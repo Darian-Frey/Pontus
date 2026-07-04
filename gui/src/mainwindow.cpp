@@ -16,6 +16,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -46,6 +47,7 @@
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QStatusBar>
+#include <QStyle>
 #include <QStringList>
 #include <QTableView>
 #include <QTableWidget>
@@ -326,6 +328,40 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 [id = t.id] { theme::ThemeManager::instance().setTheme(id); });
     }
 
+    // Density submenu (tier 4): Comfortable / Compact row heights, persisted.
+    QMenu* densityMenu = viewMenu->addMenu(QStringLiteral("&Density"));
+    auto* densityGroup = new QActionGroup(this);
+    densityGroup->setExclusive(true);
+    QString activeDensity;
+    {
+        QSettings s;
+        s.beginGroup(QStringLiteral("appearance"));
+        activeDensity = s.value(QStringLiteral("density"), QStringLiteral("comfortable")).toString();
+        s.endGroup();
+    }
+    for (const auto& d : {std::pair{QStringLiteral("Comfortable"), QStringLiteral("comfortable")},
+                          std::pair{QStringLiteral("Compact"), QStringLiteral("compact")}}) {
+        QAction* act = densityMenu->addAction(d.first);
+        act->setCheckable(true);
+        act->setChecked(d.second == activeDensity);
+        densityGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, id = d.second] {
+            QSettings s;
+            s.beginGroup(QStringLiteral("appearance"));
+            s.setValue(QStringLiteral("density"), id);
+            s.endGroup();
+            applyDensity(id);
+        });
+    }
+
+    // Standard icons on the common File/Scan actions (no bundled assets).
+    QStyle* st = style();
+    openAct->setIcon(st->standardIcon(QStyle::SP_DirOpenIcon));
+    refreshAct->setIcon(st->standardIcon(QStyle::SP_BrowserReload));
+    exportAct->setIcon(st->standardIcon(QStyle::SP_DialogSaveButton));
+    quitAct->setIcon(st->standardIcon(QStyle::SP_DialogCloseButton));
+    newScanAct->setIcon(st->standardIcon(QStyle::SP_FileDialogNewFolder));
+
     // Left: filter box over the asset table (the F-029 workhorse, first cut).
     filter_ = new QLineEdit;
     filter_->setPlaceholderText(QStringLiteral("Filter assets… (identity, hostname, IP, service, tag, owner)"));
@@ -412,12 +448,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     history_->setAlternatingRowColors(true);
     history_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     history_->setSelectionMode(QAbstractItemView::NoSelection);
-    // Scan/IP/Up/OS hug content; the long timestamp is capped-interactive and the
-    // long "Open ports" list absorbs the slack and elides (full text on hover).
+    // Scan/IP/Up/OS hug content; the long timestamp is capped-interactive. The
+    // "Open ports" list sizes to its full content so the table can scroll
+    // horizontally to reveal the whole list (unlike the inventory, which elides).
     auto* hHead = history_->horizontalHeader();
     hHead->setSectionResizeMode(QHeaderView::ResizeToContents);
     hHead->setSectionResizeMode(0, QHeaderView::Interactive); // Observed at
-    hHead->setSectionResizeMode(5, QHeaderView::Stretch);     // Open ports
     hHead->setStretchLastSection(false);
     hHead->setHighlightSections(false);
     hHead->resizeSection(0, 155);
@@ -472,20 +508,37 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     rightLayout->addWidget(inspHeading);
     rightLayout->addWidget(inspection_, 1);
 
-    auto* splitter = new QSplitter;
-    splitter->addWidget(leftBox);
-    splitter->addWidget(rightBox);
-    splitter->setStretchFactor(0, 3);
-    splitter->setStretchFactor(1, 2);
-    splitter->setHandleWidth(6);
-    splitter->setChildrenCollapsible(false);
+    splitter_ = new QSplitter;
+    splitter_->addWidget(leftBox);
+    splitter_->addWidget(rightBox);
+    splitter_->setStretchFactor(0, 3);
+    splitter_->setStretchFactor(1, 2);
+    splitter_->setHandleWidth(6);
+    splitter_->setChildrenCollapsible(false);
 
     // A margin around the whole split so nothing butts against the window edge.
     auto* central = new QWidget;
     auto* centralLayout = new QVBoxLayout(central);
     centralLayout->setContentsMargins(8, 8, 8, 8);
-    centralLayout->addWidget(splitter);
+    centralLayout->addWidget(splitter_);
     setCentralWidget(central);
+
+    // Restore persisted layout (splitter + inventory column sizes) and density (tier 4).
+    QSettings layout;
+    layout.beginGroup(QStringLiteral("layout"));
+    const QByteArray splitterState = layout.value(QStringLiteral("splitter")).toByteArray();
+    if (!splitterState.isEmpty()) {
+        splitter_->restoreState(splitterState);
+    }
+    const QByteArray headerState = layout.value(QStringLiteral("columns")).toByteArray();
+    if (!headerState.isEmpty()) {
+        table_->horizontalHeader()->restoreState(headerState);
+    }
+    layout.endGroup();
+    QSettings appearance;
+    appearance.beginGroup(QStringLiteral("appearance"));
+    applyDensity(appearance.value(QStringLiteral("density"), QStringLiteral("comfortable")).toString());
+    appearance.endGroup();
 
     statusBar()->showMessage(QStringLiteral("No database open — File ▸ Open database…"));
 }
@@ -860,6 +913,30 @@ void MainWindow::onDeleteView() {
     reloadViews();
     views_->setCurrentIndex(0); // back to "All assets" (clears the filter)
     statusBar()->showMessage(QStringLiteral("Deleted view \"%1\"").arg(name));
+}
+
+void MainWindow::applyDensity(const QString& density) {
+    const int rowH = (density == QLatin1String("compact")) ? 21 : 26;
+    if (table_) {
+        table_->verticalHeader()->setDefaultSectionSize(rowH);
+    }
+    if (history_) {
+        history_->verticalHeader()->setDefaultSectionSize(rowH);
+    }
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    // Persist the split position and inventory column layout for next launch (tier 4).
+    QSettings s;
+    s.beginGroup(QStringLiteral("layout"));
+    if (splitter_) {
+        s.setValue(QStringLiteral("splitter"), splitter_->saveState());
+    }
+    if (table_) {
+        s.setValue(QStringLiteral("columns"), table_->horizontalHeader()->saveState());
+    }
+    s.endGroup();
+    QMainWindow::closeEvent(event);
 }
 
 void MainWindow::reload() {
