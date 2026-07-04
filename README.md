@@ -1,7 +1,7 @@
 > **Status:** Active
 > **Provenance:** Shane Hartley (architect); Claude (document generation, primary auditor) — concept and document set, 2026-06-22
-> **Last reviewed:** 2026-06-22
-> **Why this status:** Concept and architecture settled; no code written yet. Phase 1 (native engine + asset store) is the next work item.
+> **Last reviewed:** 2026-07-04
+> **Why this status:** Phases 1–4 complete and Phase 5 (reporting & ecosystem) nearly done; the Rust workspace + Qt GUI build and run.
 
 # Pontus
 
@@ -9,24 +9,33 @@ Pontus is a modern, GUI-native network scanner and asset-inventory platform — 
 
 ## Quick Start
 
-> Not yet implemented — this is the target Phase 1 workflow, recorded so the scaffolding has a destination.
-
 ```bash
 git clone https://github.com/Darian-Frey/pontus
 cd pontus
-cargo build --release
 
-# Raw-socket scanning needs CAP_NET_RAW (or root). Scope is mandatory —
+# Build the Rust workspace + the Qt GUI, then grant the raw-socket capability
+# (one sudo prompt, only when missing).
+make build
+make cap
+
+# Raw-socket scanning needs CAP_NET_RAW (granted above). Scope is mandatory —
 # Pontus refuses to send packets outside the authorised range (F-007).
-sudo ./target/release/pontus-cli scan 192.168.1.0/24 --scope 192.168.1.0/24
+./target/release/pontus-cli scan 192.168.1.0/24 --scope 192.168.1.0/24
+./target/release/pontus-cli assets      # the durable asset inventory
+
+# …or drive it from the desktop app (GUI scans get raw privilege):
+make gui
 ```
+
+See the [Manual](docs/MANUAL.md) for the full CLI/GUI/daemon/API/plugin reference.
 
 ## Build requirements
 
-- Rust (stable, 1.85+) and Cargo for `pontus-core`, `pontus-cli`, and the FFI shim
-- Qt 6.5+ and a C++20 toolchain for the desktop GUI (Phase 2 onward)
-- Linux first (raw sockets via `CAP_NET_RAW`); Windows is a Phase 5 target
+- Rust (stable, 1.85+) and Cargo for `pontus-core`, `pontus-cli`, the FFI shim, the daemon and the REST API
+- Qt 6.4+ and a C++20 toolchain (CMake) for the desktop GUI
+- Linux first (raw sockets via `CAP_NET_RAW`); Windows is the remaining Phase 5 item (F-028)
 - SQLite (bundled via `rusqlite`) — no external database server
+- No bundled Nmap/GeoIP data; optional integrations shell out to the user's own tools (`nmap`, `dig`, `whois`, `ssh`, …) when present (D-006, C-001)
 
 See [BUILD.md](BUILD.md) for detailed setup (toolchain, capabilities, GUI, troubleshooting).
 
@@ -38,11 +47,13 @@ pontus/
 │   ├── pontus-core/      Rust scan engine, Detector trait, asset/observation model
 │   ├── pontus-ffi/       C-ABI shim exposing pontus-core to the Qt GUI (D-001)
 │   ├── pontus-cli/       Command-line front-end over pontus-core
-│   ├── pontus-daemon/    Scheduled-rescan + alerting service (Phase 4)
-│   └── pontus-plugins/   Plugin host: pyo3 / mlua / wasmtime (Phase 4, D-003)
-├── gui/                  Qt6 / C++20 desktop frontend (Phase 2)
-├── plugins/             First-party plugin sources
-├── docs/                VISION, ARCHITECTURE, ROADMAP, BUGS, IMPROVEMENTS
+│   ├── pontus-daemon/    Scheduled-rescan + alerting service (F-018/F-019)
+│   ├── pontus-api/       REST API over pontus-core (tiny_http, F-024)
+│   └── pontus-plugins/   Plugin host: pyo3 / mlua / wasmtime (D-003)
+├── gui/                  Qt6 / C++20 desktop frontend
+├── docs/                VISION, ARCHITECTURE, ROADMAP, MANUAL, BUGS, IMPROVEMENTS
+├── examples/            Sample daemon config, corpora
+├── Makefile             build / cap / gui / scan / daemon / api targets
 └── Cargo.toml           Workspace manifest
 ```
 
