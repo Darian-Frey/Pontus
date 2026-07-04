@@ -17,6 +17,10 @@ class ScanDialog : public QDialog {
 public:
     ScanDialog(QString cliPath, const QString& defaultDb, QWidget* parent = nullptr);
 
+    // Open in deep-scan mode (F-038): check the "Deep scan" box and focus the
+    // target field, so the dialog runs the full battery against one host.
+    void presetDeep();
+
     // The store that was scanned into after a successful run (empty otherwise),
     // so the caller can reload it.
     QString scannedDatabase() const { return scannedDb_; }
@@ -52,6 +56,7 @@ private:
     QComboBox* detector_ = nullptr;
     QCheckBox* assessVulns_ = nullptr;
     QCheckBox* inspect_ = nullptr;
+    QCheckBox* deep_ = nullptr;
     QCheckBox* noRdns_ = nullptr;
     QPlainTextEdit* output_ = nullptr;
     QPushButton* runBtn_ = nullptr;

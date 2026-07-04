@@ -95,10 +95,10 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 ## Phase 6 — Network hygiene toolkit
 
 **Goal:** Broaden Pontus from "scan + inventory + risk" into a full network-hygiene toolkit — deeper single-host analysis, DNS/TLS/config posture, and continuous availability — without crossing the non-goals (no exploitation, no credential cracking, no packet-capture/IDS) or the clean-room line (C-001).
-**Status:** Proposed (not scheduled)
+**Status:** In progress
 **Features delivered:** F-038, F-039, F-040, F-041, F-042, F-043, F-044, F-045, F-046, F-047
 **Deliverables:**
-- [ ] Targeted deep scan — one-target "everything on" preset (F-038)
+- [x] Targeted deep scan — one-target "everything on" preset (F-038)
 - [ ] Standalone traceroute with RTTs, IPv6 and per-hop AS-path enrichment (F-039)
 - [ ] OS-guess reconciliation across passive/banner/credentialed/SMB/SNMP evidence (F-040)
 - [ ] DNS enumeration & hygiene — records, DNSSEC, AXFR & open-resolver checks (F-041)
