@@ -139,6 +139,9 @@ QStandardItem* numericItem(int value) {
 QStandardItem* textItem(const QString& text) {
     auto* item = new QStandardItem(text);
     item->setEditable(false);
+    // Tooltip = full text, so a column elided to fit still reveals its content on
+    // hover (the inventory's Services/Tags cells can be long).
+    item->setToolTip(text);
     return item;
 }
 
@@ -271,14 +274,31 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
     table_->setSortingEnabled(true);
+    table_->setWordWrap(false);
+    table_->setTextElideMode(Qt::ElideRight); // long cells elide instead of overflowing
+    table_->setAlternatingRowColors(true);
     table_->verticalHeader()->setVisible(false);
-    table_->horizontalHeader()->setStretchLastSection(true);
+    table_->verticalHeader()->setDefaultSectionSize(26); // a little breathing room per row
+    // Most columns hug their content; the free-text ones (Services/Tags) and the
+    // long timestamp get capped interactive widths and elide, so identity columns
+    // stay visible instead of being pushed off-screen (was the cramped-table bug).
+    auto* hh = table_->horizontalHeader();
+    hh->setSectionResizeMode(QHeaderView::ResizeToContents);
+    hh->setSectionResizeMode(7, QHeaderView::Interactive);  // Services
+    hh->setSectionResizeMode(10, QHeaderView::Interactive); // Tags
+    hh->setSectionResizeMode(12, QHeaderView::Interactive); // Last seen
+    hh->setStretchLastSection(false);
+    hh->setHighlightSections(false);
+    hh->resizeSection(7, 240);
+    hh->resizeSection(10, 150);
+    hh->resizeSection(12, 175);
     connect(table_->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, &MainWindow::onSelectionChanged);
 
     auto* leftBox = new QWidget;
     auto* leftLayout = new QVBoxLayout(leftBox);
     leftLayout->setContentsMargins(0, 0, 0, 0);
+    leftLayout->setSpacing(6);
     leftLayout->addWidget(viewsRow);
     leftLayout->addWidget(filter_);
     leftLayout->addWidget(table_);
@@ -296,9 +316,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     history_->setColumnCount(6);
     history_->setHorizontalHeaderLabels({"Observed at", "Scan", "IP", "Up", "OS", "Open ports"});
     history_->verticalHeader()->setVisible(false);
-    history_->horizontalHeader()->setStretchLastSection(true);
+    history_->setWordWrap(false);
+    history_->setTextElideMode(Qt::ElideRight);
+    history_->setAlternatingRowColors(true);
     history_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     history_->setSelectionMode(QAbstractItemView::NoSelection);
+    // Scan/IP/Up/OS hug content; the long timestamp is capped-interactive and the
+    // long "Open ports" list absorbs the slack and elides (full text on hover).
+    auto* hHead = history_->horizontalHeader();
+    hHead->setSectionResizeMode(QHeaderView::ResizeToContents);
+    hHead->setSectionResizeMode(0, QHeaderView::Interactive); // Observed at
+    hHead->setSectionResizeMode(5, QHeaderView::Stretch);     // Open ports
+    hHead->setStretchLastSection(false);
+    hHead->setHighlightSections(false);
+    hHead->resizeSection(0, 155);
 
     // Deep-inspection findings (TLS/web, F-016/F-017) for the latest observation.
     inspection_ = new QTextEdit;
@@ -334,6 +365,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     auto* rightBox = new QGroupBox(QStringLiteral("Asset detail"));
     auto* rightLayout = new QVBoxLayout(rightBox);
+    rightLayout->setSpacing(8);
     rightLayout->addWidget(detailHeader_);
     rightLayout->addWidget(macLabel_);
     rightLayout->addWidget(enrichLabel_);
@@ -349,7 +381,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     splitter->addWidget(rightBox);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
-    setCentralWidget(splitter);
+    splitter->setHandleWidth(6);
+    splitter->setChildrenCollapsible(false);
+
+    // A margin around the whole split so nothing butts against the window edge.
+    auto* central = new QWidget;
+    auto* centralLayout = new QVBoxLayout(central);
+    centralLayout->setContentsMargins(8, 8, 8, 8);
+    centralLayout->addWidget(splitter);
+    setCentralWidget(central);
 
     statusBar()->showMessage(QStringLiteral("No database open — File ▸ Open database…"));
 }
@@ -779,8 +819,9 @@ void MainWindow::reload() {
         row << textItem(a.value("last_seen").toString());
         model_->appendRow(row);
     }
-    table_->resizeColumnsToContents();
-    table_->horizontalHeader()->setStretchLastSection(true);
+    // Column widths are governed by the per-column resize modes set in the
+    // constructor (content-hugging + capped interactive), so no blanket
+    // resizeColumnsToContents() here — that is what let Services balloon.
     statusBar()->showMessage(
         QStringLiteral("%1 — %2 asset(s)").arg(client_.dbPath()).arg(assets.size()));
 }
@@ -843,16 +884,20 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
     for (int i = 0; i < history.size(); ++i) {
         const QJsonObject o = history.at(i).toObject();
         const QJsonObject state = o.value("state").toObject();
-        history_->setItem(i, 0, new QTableWidgetItem(o.value("observed_at").toString()));
+        auto* obsItem = new QTableWidgetItem(o.value("observed_at").toString());
+        obsItem->setToolTip(obsItem->text()); // elided timestamp → full on hover
+        history_->setItem(i, 0, obsItem);
         history_->setItem(i, 1, new QTableWidgetItem(QString::number(o.value("scan_id").toInt())));
         history_->setItem(i, 2, new QTableWidgetItem(o.value("ip").toString()));
         history_->setItem(i, 3, new QTableWidgetItem(state.value("up").toBool() ? "yes" : "no"));
         const QJsonValue os = state.value("os_guess");
         history_->setItem(i, 4, new QTableWidgetItem(os.isString() ? os.toString() : QStringLiteral("-")));
-        history_->setItem(i, 5, new QTableWidgetItem(portsSummary(state)));
+        auto* portsItem = new QTableWidgetItem(portsSummary(state));
+        portsItem->setToolTip(portsItem->text()); // full open-ports list on hover
+        history_->setItem(i, 5, portsItem);
     }
-    history_->resizeColumnsToContents();
-    history_->horizontalHeader()->setStretchLastSection(true);
+    // Column widths follow the resize modes set in the constructor (no blanket
+    // resize — Open ports stretches and elides).
 
     // Risk timeline (F-034): exposure/risk charted across the asset's scans.
     riskTimeline_->setPoints(client_.assetRiskTimeline(assetId));
