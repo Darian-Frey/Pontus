@@ -116,6 +116,10 @@ enum Command {
         /// Off by default — WHOIS servers rate-limit, so opt in for a bulk enrich.
         #[arg(long)]
         whois: bool,
+        /// Also look up city-level geolocation from the user's local GeoIP database
+        /// (`geoiplookup`, or `mmdblookup` against `$PONTUS_GEOIP_DB`). Off by default.
+        #[arg(long)]
+        geo: bool,
     },
     /// Export a scan as JSON, SARIF 2.1 or CSV (F-023).
     Export {
@@ -441,7 +445,9 @@ async fn main() -> ExitCode {
         Command::Findings { db, scan } => run_findings(&db, scan),
         Command::Packages { db, scan } => run_packages(&db, scan),
         Command::ImportNmap { file, db, operator } => run_import_nmap(&file, &db, operator),
-        Command::Enrich { db, ip, timeout_s, whois } => run_enrich(&db, ip, timeout_s, whois),
+        Command::Enrich { db, ip, timeout_s, whois, geo } => {
+            run_enrich(&db, ip, timeout_s, whois, geo)
+        }
         Command::Export { db, scan, format, output } => run_export(&db, scan, format, output),
         Command::Diff { db, from, to, all } => run_diff(&db, from, to, all),
         Command::Tls(args) => run_tls(args),
@@ -1075,15 +1081,19 @@ fn run_enrich(
     ip: Option<String>,
     timeout_s: u64,
     whois: bool,
+    geo: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use pontus_core::enrich::{enrich_ip, whois_ip};
+    use pontus_core::enrich::{enrich_ip, geo_ip, whois_ip};
     let timeout = Duration::from_secs(timeout_s.max(1));
 
-    // Cymru ASN/geo/cloud, plus WHOIS ownership when --whois is set.
+    // Cymru ASN/country/cloud, plus WHOIS ownership and/or city-geo when opted in.
     let lookup = |addr: IpAddr| -> Result<_, Box<dyn std::error::Error>> {
         let mut e = enrich_ip(addr, timeout)?;
         if whois {
             e = e.with_whois(whois_ip(addr, timeout)?);
+        }
+        if geo {
+            e = e.with_geo(geo_ip(addr, timeout)?);
         }
         Ok(e)
     };
@@ -1140,6 +1150,13 @@ fn fmt_enrichment(e: &pontus_core::enrich::Enrichment) -> String {
     }
     if let Some(abuse) = &e.whois_abuse {
         parts.push(format!("abuse: {abuse}"));
+    }
+    let place: Vec<&str> = [e.geo_city.as_deref(), e.geo_region.as_deref()].into_iter().flatten().collect();
+    if !place.is_empty() {
+        parts.push(format!("geo: {}", place.join(", ")));
+    }
+    if let Some(latlon) = &e.geo_latlon {
+        parts.push(format!("@{latlon}"));
     }
     parts.join("  ")
 }

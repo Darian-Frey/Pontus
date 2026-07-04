@@ -900,6 +900,25 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
         if (!whois.isEmpty()) {
             text += QStringLiteral("\nWHOIS: %1").arg(whois.join(QStringLiteral(" · ")));
         }
+
+        // City-level geolocation (F-027 geo), if `enrich --geo` recorded any.
+        QStringList place;
+        const QString city = enr.value(QStringLiteral("geo_city")).toString();
+        const QString region = enr.value(QStringLiteral("geo_region")).toString();
+        if (!city.isEmpty()) {
+            place << city;
+        }
+        if (!region.isEmpty()) {
+            place << region;
+        }
+        const QString latlon = enr.value(QStringLiteral("geo_latlon")).toString();
+        if (!place.isEmpty() || !latlon.isEmpty()) {
+            QString loc = place.join(QStringLiteral(", "));
+            if (!latlon.isEmpty()) {
+                loc += loc.isEmpty() ? latlon : QStringLiteral(" (%1)").arg(latlon);
+            }
+            text += QStringLiteral("\nLocation: %1").arg(loc);
+        }
         enrichLabel_->setText(text);
         enrichLabel_->show();
     }
