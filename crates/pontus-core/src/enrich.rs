@@ -1,14 +1,15 @@
 //! Asset enrichment (F-027) — tag a public-IP asset with its ASN, network owner,
 //! country and (where inferable) cloud provider.
 //!
-//! Data source is **Team Cymru's IP-to-ASN mapping over DNS** (`origin.asn.cymru.com`
-//! / `asn.cymru.com` TXT records), queried via the user's own `dig` (D-006). No
-//! dataset is vendored (C-001), and there's no MaxMind/GeoIP dependency — country
-//! comes free from Cymru; city-level geo and full WHOIS are follow-ups. The cloud
-//! provider is inferred clean-room from the ASN's network name.
+//! Data source is **Team Cymru's IP-to-ASN mapping over DNS** — `origin.asn.cymru.com`
+//! for IPv4, `origin6.asn.cymru.com` for IPv6, and `asn.cymru.com` for the ASN name
+//! — queried via the user's own `dig` (D-006). No dataset is vendored (C-001), and
+//! there's no MaxMind/GeoIP dependency — country comes free from Cymru; city-level
+//! geo and full WHOIS are follow-ups. The cloud provider is inferred clean-room from
+//! the ASN's network name.
 
 use crate::error::Result;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::Command;
 use std::time::Duration;
 
@@ -29,18 +30,31 @@ impl Enrichment {
     }
 }
 
-/// Enrich a single IP. Private/loopback/reserved and IPv6 addresses return an
-/// empty result (nothing to look up). IPv6 enrichment is a follow-up.
+/// Enrich a single IP (IPv4 or IPv6). Private/loopback/reserved addresses return
+/// an empty result (nothing to look up).
 pub fn enrich_ip(ip: IpAddr, timeout: Duration) -> Result<Enrichment> {
-    let IpAddr::V4(v4) = ip else {
-        return Ok(Enrichment::default());
+    // The Cymru origin zone differs by family; the prefix/country parse and the ASN
+    // name lookup are identical for both.
+    let origin = match ip {
+        IpAddr::V4(v4) => {
+            if !is_public(v4) {
+                return Ok(Enrichment::default());
+            }
+            format!("{}.origin.asn.cymru.com", reverse_ipv4(v4))
+        }
+        IpAddr::V6(v6) => {
+            // An IPv4-mapped v6 address (::ffff:a.b.c.d) is really a v4 address.
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return enrich_ip(IpAddr::V4(v4), timeout);
+            }
+            if !is_public_v6(v6) {
+                return Ok(Enrichment::default());
+            }
+            format!("{}.origin6.asn.cymru.com", reverse_ipv6(v6))
+        }
     };
-    if !is_public(v4) {
-        return Ok(Enrichment::default());
-    }
 
     let mut e = Enrichment::default();
-    let origin = format!("{}.origin.asn.cymru.com", reverse_ipv4(v4));
     if let Some(line) = dig_txt(&origin, timeout)?.into_iter().next() {
         if let Some((asn, prefix, country)) = parse_origin(&line) {
             e.asn = Some(asn);
@@ -79,6 +93,30 @@ pub fn is_public(a: Ipv4Addr) -> bool {
 fn reverse_ipv4(a: Ipv4Addr) -> String {
     let o = a.octets();
     format!("{}.{}.{}.{}", o[3], o[2], o[1], o[0])
+}
+
+/// Whether an IPv6 address is a routable, public (global-unicast) address worth
+/// enriching — excludes loopback/unspecified/multicast, link-local (`fe80::/10`),
+/// unique-local (`fc00::/7`) and documentation (`2001:db8::/32`).
+pub fn is_public_v6(a: Ipv6Addr) -> bool {
+    let s = a.segments();
+    let link_local = (s[0] & 0xffc0) == 0xfe80; // fe80::/10
+    let unique_local = (s[0] & 0xfe00) == 0xfc00; // fc00::/7
+    let documentation = s[0] == 0x2001 && s[1] == 0x0db8; // 2001:db8::/32
+    !(a.is_loopback() || a.is_unspecified() || a.is_multicast() || link_local || unique_local
+        || documentation)
+}
+
+/// Expand an IPv6 address to its 32 reversed nibbles, dot-joined — the label order
+/// Cymru's `origin6` zone expects (same nibble order as ip6.arpa).
+fn reverse_ipv6(a: Ipv6Addr) -> String {
+    let mut nibbles = Vec::with_capacity(32);
+    for byte in a.octets() {
+        nibbles.push(byte >> 4);
+        nibbles.push(byte & 0x0f);
+    }
+    nibbles.reverse();
+    nibbles.iter().map(|n| format!("{n:x}")).collect::<Vec<_>>().join(".")
 }
 
 /// Run `dig +short TXT <name>`, returning each TXT value with quotes stripped.
@@ -156,6 +194,31 @@ mod tests {
         assert!(!pub_("169.254.1.1"));
         assert!(!pub_("100.64.0.1")); // CGNAT
         assert!(!pub_("0.0.0.0"));
+    }
+
+    #[test]
+    fn reverses_ipv6_for_the_origin6_zone() {
+        let addr: Ipv6Addr = "2606:4700:4700::1111".parse().unwrap();
+        // Independent oracle: expand to 32 hex nibbles, reverse the characters, join.
+        let forward: String = addr.octets().iter().map(|b| format!("{b:02x}")).collect();
+        let expected: String = forward.chars().rev().map(|c| c.to_string()).collect::<Vec<_>>().join(".");
+        assert_eq!(reverse_ipv6(addr), expected);
+        assert_eq!(reverse_ipv6(addr).split('.').count(), 32, "32 nibble labels");
+        assert!(reverse_ipv6(addr).starts_with("1.1.1.1"), "least-significant nibble first");
+    }
+
+    #[test]
+    fn public_vs_private_classification_v6() {
+        let pub6 = |s: &str| is_public_v6(s.parse().unwrap());
+        assert!(pub6("2606:4700:4700::1111")); // Cloudflare DNS
+        assert!(pub6("2001:4860:4860::8888")); // Google DNS
+        assert!(!pub6("::1")); // loopback
+        assert!(!pub6("::")); // unspecified
+        assert!(!pub6("fe80::1")); // link-local
+        assert!(!pub6("fc00::1")); // unique-local
+        assert!(!pub6("fd12:3456::1")); // unique-local
+        assert!(!pub6("2001:db8::1")); // documentation
+        assert!(!pub6("ff02::1")); // multicast
     }
 
     #[test]
