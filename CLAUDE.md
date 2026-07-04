@@ -6,9 +6,9 @@ Pontus is a GUI-native network scanner and asset-inventory platform — a modern
 
 ## Current state
 
-- `docs/VISION.md`: complete. Problem, differentiation, design principles, non-goals, `C-NNN` claims register (C-001–C-005), `F-NNN` feature register (F-001–F-035; F-029–F-035 are the GUI interface features).
+- `docs/VISION.md`: complete. Problem, differentiation, design principles, non-goals, `C-NNN` claims register (C-001–C-005), `F-NNN` feature register (F-001–F-047; F-029–F-035 are the GUI interface features, F-038–F-047 are the proposed network-hygiene toolkit).
 - `docs/ARCHITECTURE.md`: complete. Three-tier design, hybrid scan pipeline, asset/observation data model, invariants, `D-NNN` decision register (D-001–D-007; D-005 superseded by D-006).
-- `docs/ROADMAP.md`: complete. Five phases mapping to the feature register.
+- `docs/ROADMAP.md`: complete. Six phases mapping to the feature register (Phase 6 — the network-hygiene toolkit — is proposed, not scheduled).
 - `README.md`: complete. Status header, intended quick-start/structure, documentation map.
 - `crates/pontus-core`, `crates/pontus-cli`, `crates/pontus-ffi`, `crates/pontus-daemon`, `crates/pontus-api`: exist and build (Cargo workspace). `gui/`: Qt6 shell exists and builds (CMake, links `pontus-ffi`). `crates/pontus-plugins` exists with all three runners — Lua, WASM, and Python (pyo3, behind the opt-in `python` feature) — wired into `pontus-cli scan --plugins`. F-020 is complete.
 - `CHANGELOG.md` (Keep a Changelog) and `BUILD.md` now exist at the root. `DECISIONS.md`/`FEATURES.md` are deliberately folded into ARCHITECTURE/VISION (the documented divergence — see "Conventions"); split them only if the registers grow unwieldy.

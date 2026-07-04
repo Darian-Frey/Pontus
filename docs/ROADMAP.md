@@ -92,6 +92,27 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 
 ---
 
+## Phase 6 — Network hygiene toolkit
+
+**Goal:** Broaden Pontus from "scan + inventory + risk" into a full network-hygiene toolkit — deeper single-host analysis, DNS/TLS/config posture, and continuous availability — without crossing the non-goals (no exploitation, no credential cracking, no packet-capture/IDS) or the clean-room line (C-001).
+**Status:** Proposed (not scheduled)
+**Features delivered:** F-038, F-039, F-040, F-041, F-042, F-043, F-044, F-045, F-046, F-047
+**Deliverables:**
+- [ ] Targeted deep scan — one-target "everything on" preset (F-038)
+- [ ] Standalone traceroute with RTTs, IPv6 and per-hop AS-path enrichment (F-039)
+- [ ] OS-guess reconciliation across passive/banner/credentialed/SMB/SNMP evidence (F-040)
+- [ ] DNS enumeration & hygiene — records, DNSSEC, AXFR & open-resolver checks (F-041)
+- [ ] Certificate inventory & expiry monitoring, with a TLS posture grade (F-042)
+- [ ] Certificate-transparency asset discovery (F-043)
+- [ ] Availability & latency monitoring (F-044)
+- [ ] Exposure & misconfiguration checks — plugin-driven (F-045)
+- [ ] Deeper service enumeration — SNMP walk, NetBIOS/mDNS/LLDP (F-046)
+- [ ] Passive host discovery — pending a D-NNN decision on the packet-capture boundary (F-047)
+
+**Acceptance:** a single scoped target yields one rich deep-scan observation; a traceroute prints hops with latency and AS/owner over IPv4 and IPv6; an asset with conflicting OS signals shows one reconciled guess with evidence; a misconfigured DNS server is flagged (AXFR/open resolver); certificates are inventoried with expiry alerts; and exposure checks surface unauthenticated management services — all scope-enforced and clean-room.
+
+---
+
 ## Interface design tiers (Minimum / Good / Great)
 
 A capability view of the GUI that cuts across the phases above, derived from a review of comparable tools (2026-06-24): Zenmap, runZero, Lansweeper, Angry IP Scanner, plus change-monitoring and vulnerability-prioritisation dashboards. Each item is tagged with the `F-NNN` that delivers it and the phase it lands in. The interface-specific features this review surfaced (F-029–F-035) were added to the feature register in VISION.md.
