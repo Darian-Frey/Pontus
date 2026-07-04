@@ -15,6 +15,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QApplication>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -38,8 +39,10 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QMenuBar>
+#include <QPainter>
 #include <QPushButton>
 #include <QSortFilterProxyModel>
+#include <QStyledItemDelegate>
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QStatusBar>
@@ -50,6 +53,59 @@
 #include <QVBoxLayout>
 
 namespace {
+
+// Paints status-like cell values (up/down, yes/no) as a coloured rounded "pill"
+// (interface polish, tier 3). Unknown text falls back to normal rendering, so it
+// is safe to attach to any column. The pill is a tinted background + coloured
+// bold text, which reads on both light and dark themes.
+class PillDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        const QString text = index.data(Qt::DisplayRole).toString();
+        QColor fg;
+        if (!pillColour(text, fg)) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        // Selection background, so a selected row still highlights.
+        if (option.state & QStyle::State_Selected) {
+            painter->fillRect(option.rect, option.palette.highlight());
+        }
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        const QFontMetrics fm(option.font);
+        const int padX = 9;
+        const int w = qMin(option.rect.width() - 8, fm.horizontalAdvance(text) + 2 * padX);
+        const int h = qMin(option.rect.height() - 8, fm.height() + 6);
+        QRect pill(option.rect.left() + 6, option.rect.top() + (option.rect.height() - h) / 2, w, h);
+        QColor bg = fg;
+        bg.setAlpha(38); // translucent tint that sits on either theme's row colour
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(bg);
+        painter->drawRoundedRect(pill, h / 2.0, h / 2.0);
+        painter->setPen(fg);
+        painter->drawText(pill, Qt::AlignCenter, text);
+        painter->restore();
+    }
+
+private:
+    static bool pillColour(const QString& text, QColor& fg) {
+        const QString s = text.toLower();
+        if (s == QLatin1String("up") || s == QLatin1String("yes") || s == QLatin1String("online")) {
+            fg = QColor(0x3a, 0xcc, 0x74); // green
+            return true;
+        }
+        if (s == QLatin1String("down") || s == QLatin1String("no") || s == QLatin1String("offline")) {
+            fg = QColor(0x9a, 0xa2, 0xae); // muted grey — offline, not an error
+            return true;
+        }
+        return false;
+    }
+};
+
 const QStringList kColumns = {"ID",     "Anchor", "Identity", "Hostname", "Last IP", "MAC",
                               "OS",     "Services", "Status", "Obs",      "Tags",    "Owner",
                               "Last seen"};
@@ -77,10 +133,27 @@ QString portsSummary(const QJsonObject& state) {
     return parts.isEmpty() ? QStringLiteral("-") : parts.join(", ");
 }
 
-// Render the TLS/web deep-inspection findings (F-016/F-017) recorded on an
-// observation's ports, for the detail pane.
+// Render the TLS/web deep-inspection findings (F-016/F-017) as themed HTML rows
+// for the detail pane (tier 3): accent-coloured "TLS/Web :port" headers, indented
+// detail, and amber-highlighted warnings. Empty string if there's nothing to show.
 QString inspectionText(const QJsonObject& state) {
-    QStringList lines;
+    const QString accent = QApplication::palette().color(QPalette::Link).name();
+    const QString muted = QApplication::palette().color(QPalette::PlaceholderText).name();
+    const QString warn = QStringLiteral("#e0913f");
+    const auto header = [&accent](const QString& label, const QString& rest) {
+        return QStringLiteral("<div style='margin-top:4px'><b style='color:%1'>%2</b>&nbsp;&nbsp;%3</div>")
+            .arg(accent, label.toHtmlEscaped(), rest.toHtmlEscaped());
+    };
+    const auto detail = [&muted](const QString& text) {
+        return QStringLiteral("<div style='margin-left:16px;color:%1'>%2</div>")
+            .arg(muted, text.toHtmlEscaped());
+    };
+    const auto warning = [&warn](const QString& text) {
+        return QStringLiteral("<div style='margin-left:16px;color:%1'>&#9888; %2</div>")
+            .arg(warn, text.toHtmlEscaped());
+    };
+
+    QString html;
     for (const QJsonValue& v : state.value("open_ports").toArray()) {
         const QJsonObject p = v.toObject();
         const int port = p.value("port").toInt();
@@ -90,25 +163,25 @@ QString inspectionText(const QJsonObject& state) {
             for (const QJsonValue& pv : tls.value("protocols").toArray()) {
                 protos << pv.toString();
             }
-            lines << QStringLiteral("TLS :%1  %2").arg(port).arg(protos.join(", "));
+            html += header(QStringLiteral("TLS :%1").arg(port), protos.join(QStringLiteral(", ")));
             QStringList weak;
             for (const QJsonValue& wv : tls.value("weak_ciphers").toArray()) {
                 weak << wv.toString();
             }
             if (!weak.isEmpty()) {
-                lines << QStringLiteral("    weak ciphers: %1").arg(weak.join(", "));
+                html += warning(QStringLiteral("weak ciphers: %1").arg(weak.join(QStringLiteral(", "))));
             }
             const QString subj = tls.value("cert_subject").toString();
             if (!subj.isEmpty()) {
-                lines << QStringLiteral("    cert: %1").arg(subj);
+                html += detail(QStringLiteral("cert: %1").arg(subj));
             }
             const QJsonValue notAfter = tls.value("cert_not_after");
             if (notAfter.isDouble()) {
                 const QDateTime exp = QDateTime::fromSecsSinceEpoch(notAfter.toInteger(), Qt::UTC);
-                lines << QStringLiteral("    expires: %1").arg(exp.toString(QStringLiteral("yyyy-MM-dd")));
+                html += detail(QStringLiteral("expires: %1").arg(exp.toString(QStringLiteral("yyyy-MM-dd"))));
             }
             for (const QJsonValue& fv : tls.value("findings").toArray()) {
-                lines << QStringLiteral("    ! %1").arg(fv.toString());
+                html += warning(fv.toString());
             }
         }
         const QJsonArray tech = p.value("tech").toArray();
@@ -120,10 +193,10 @@ QString inspectionText(const QJsonObject& state) {
                 const QString ver = t.value("version").toString();
                 names << (ver.isEmpty() ? name : QStringLiteral("%1 %2").arg(name, ver));
             }
-            lines << QStringLiteral("Web :%1  %2").arg(port).arg(names.join(", "));
+            html += header(QStringLiteral("Web :%1").arg(port), names.join(QStringLiteral(", ")));
         }
     }
-    return lines.join(QStringLiteral("\n"));
+    return html;
 }
 
 QString orDash(const QJsonValue& v) {
@@ -309,6 +382,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     hh->resizeSection(7, 240);
     hh->resizeSection(10, 150);
     hh->resizeSection(12, 175);
+    table_->setItemDelegateForColumn(8, new PillDelegate(this)); // Status → pill
     connect(table_->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, &MainWindow::onSelectionChanged);
 
@@ -347,6 +421,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     hHead->setStretchLastSection(false);
     hHead->setHighlightSections(false);
     hHead->resizeSection(0, 155);
+    history_->setItemDelegateForColumn(3, new PillDelegate(this)); // Up → pill
 
     // Deep-inspection findings (TLS/web, F-016/F-017) for the latest observation.
     inspection_ = new QTextEdit;
@@ -946,8 +1021,15 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
         if (!cloud.isEmpty()) {
             parts << cloud;
         }
-        QString text = QStringLiteral("Network: %1").arg(
-            parts.isEmpty() ? QStringLiteral("—") : parts.join(QStringLiteral(" · ")));
+        // Rich-text key/value rows with accent-coloured labels (tier 3).
+        const QString accent = QApplication::palette().color(QPalette::Link).name();
+        const auto row = [&accent](const QString& label, const QString& value) {
+            return QStringLiteral("<b style='color:%1'>%2</b>&nbsp;%3")
+                .arg(accent, label, value.toHtmlEscaped());
+        };
+        QStringList rows;
+        rows << row(QStringLiteral("Network"),
+                    parts.isEmpty() ? QStringLiteral("—") : parts.join(QStringLiteral(" · ")));
 
         // WHOIS ownership (F-027 WHOIS), if `enrich --whois` recorded any.
         QStringList whois;
@@ -964,7 +1046,7 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
             whois << abuse;
         }
         if (!whois.isEmpty()) {
-            text += QStringLiteral("\nWHOIS: %1").arg(whois.join(QStringLiteral(" · ")));
+            rows << row(QStringLiteral("WHOIS"), whois.join(QStringLiteral(" · ")));
         }
 
         // City-level geolocation (F-027 geo), if `enrich --geo` recorded any.
@@ -983,16 +1065,19 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
             if (!latlon.isEmpty()) {
                 loc += loc.isEmpty() ? latlon : QStringLiteral(" (%1)").arg(latlon);
             }
-            text += QStringLiteral("\nLocation: %1").arg(loc);
+            rows << row(QStringLiteral("Location"), loc);
         }
-        enrichLabel_->setText(text);
+        enrichLabel_->setText(rows.join(QStringLiteral("<br>")));
         enrichLabel_->show();
     }
 
-    // Deep-inspection findings for the newest observation (history is newest-first).
+    // Deep-inspection findings for the newest observation (history is newest-first),
+    // rendered as themed HTML rows; empty → the placeholder shows.
     const QString inspection =
         history.isEmpty() ? QString() : inspectionText(history.at(0).toObject().value("state").toObject());
-    inspection_->setPlainText(inspection.isEmpty()
-                                  ? QStringLiteral("No TLS/web findings — scan with --inspect.")
-                                  : inspection);
+    if (inspection.isEmpty()) {
+        inspection_->clear();
+    } else {
+        inspection_->setHtml(inspection);
+    }
 }

@@ -67,13 +67,17 @@ void RiskTimelineWidget::paintEvent(QPaintEvent*) {
     const double slot = double(width() - 2 * kPad) / points_.size();
     const int usableH = height() - 2 * kPad;
     const int barW = qMax(2, int(slot * 0.6));
+    const double radius = qMin(3.0, barW / 2.0);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
     for (int i = 0; i < points_.size(); ++i) {
         const QJsonObject pt = points_.at(i).toObject();
         const BandStyle s = styleFor(pt.value(QStringLiteral("band")).toString());
         const int h = qMax(2, int(usableH * s.height));
         const int cx = int(kPad + slot * (i + 0.5));
-        const QRect bar(cx - barW / 2, baseY - h, barW, h);
-        p.fillRect(bar, s.colour);
+        const QRectF bar(cx - barW / 2.0, baseY - h, barW, h);
+        p.setBrush(s.colour);
+        p.drawRoundedRect(bar, radius, radius);
     }
 }
 
