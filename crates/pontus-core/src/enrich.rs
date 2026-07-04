@@ -29,6 +29,12 @@ pub struct Enrichment {
     pub whois_org: Option<String>,
     /// WHOIS abuse contact email.
     pub whois_abuse: Option<String>,
+    /// City-level geolocation (F-027 geo) from the user's local GeoIP database.
+    pub geo_city: Option<String>,
+    /// Region / subdivision (state, province).
+    pub geo_region: Option<String>,
+    /// `"<lat>,<lon>"` where available.
+    pub geo_latlon: Option<String>,
 }
 
 impl Enrichment {
@@ -41,6 +47,9 @@ impl Enrichment {
             && self.whois_netname.is_none()
             && self.whois_org.is_none()
             && self.whois_abuse.is_none()
+            && self.geo_city.is_none()
+            && self.geo_region.is_none()
+            && self.geo_latlon.is_none()
     }
 
     /// Fold WHOIS ownership facts onto this enrichment (F-027).
@@ -48,6 +57,14 @@ impl Enrichment {
         self.whois_netname = w.netname;
         self.whois_org = w.org;
         self.whois_abuse = w.abuse;
+        self
+    }
+
+    /// Fold city-level geolocation onto this enrichment (F-027).
+    pub fn with_geo(mut self, g: GeoInfo) -> Self {
+        self.geo_city = g.city;
+        self.geo_region = g.region;
+        self.geo_latlon = g.latlon;
         self
     }
 }
@@ -64,6 +81,21 @@ pub struct WhoisInfo {
 impl WhoisInfo {
     pub fn is_empty(&self) -> bool {
         self.netname.is_none() && self.org.is_none() && self.abuse.is_none()
+    }
+}
+
+/// City-level geolocation for an IP (F-027 geo), read from the user's own local
+/// GeoIP database (`geoiplookup` / `mmdblookup`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GeoInfo {
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub latlon: Option<String>,
+}
+
+impl GeoInfo {
+    pub fn is_empty(&self) -> bool {
+        self.city.is_none() && self.region.is_none() && self.latlon.is_none()
     }
 }
 
@@ -122,19 +154,116 @@ pub fn whois_ip(ip: IpAddr, timeout: Duration) -> Result<WhoisInfo> {
     if !public {
         return Ok(WhoisInfo::default());
     }
-    Ok(parse_whois(&run_whois(&ip.to_string(), timeout.as_secs().max(1))?))
+    Ok(parse_whois(&run_tool("whois", &[&ip.to_string()], timeout.as_secs().max(1))))
 }
 
-/// Run `whois <ip>`, preferring `timeout <secs> whois <ip>` so it can't hang;
-/// falls back to plain `whois` if the `timeout` coreutil isn't present. A missing
-/// `whois` tool is not an error — it just yields no data (D-006: the user's tool is
-/// optional).
-fn run_whois(ip: &str, secs: u64) -> Result<String> {
-    let attempt = Command::new("timeout")
-        .args([&secs.to_string(), "whois", ip])
+/// Run `program args`, preferring `timeout <secs> program args` so a slow/hung tool
+/// can't stall enrichment; falls back to running it directly if the `timeout`
+/// coreutil isn't present. A missing tool is not an error — it yields empty output
+/// (D-006: the user's tools are optional).
+fn run_tool(program: &str, args: &[&str], secs: u64) -> String {
+    let mut wrapped: Vec<String> = vec![secs.to_string(), program.to_string()];
+    wrapped.extend(args.iter().map(|s| s.to_string()));
+    let out = Command::new("timeout")
+        .args(&wrapped)
         .output()
-        .or_else(|_| Command::new("whois").arg(ip).output());
-    Ok(attempt.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+        .or_else(|_| Command::new(program).args(args).output());
+    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+/// Look up an IP's city-level geolocation from the user's own local GeoIP database
+/// (D-006, no vendored dataset). Tries `geoiplookup` (its configured DB) first, then
+/// `mmdblookup` against a GeoIP2 city DB named by `$PONTUS_GEOIP_DB`. Non-public
+/// addresses and a missing tool/DB return empty.
+pub fn geo_ip(ip: IpAddr, timeout: Duration) -> Result<GeoInfo> {
+    let public = match ip {
+        IpAddr::V4(v4) => is_public(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| is_public_v6(v6), is_public),
+    };
+    if !public {
+        return Ok(GeoInfo::default());
+    }
+    let secs = timeout.as_secs().max(1);
+    let ip_s = ip.to_string();
+
+    let g = parse_geoiplookup(&run_tool("geoiplookup", &[&ip_s], secs));
+    if !g.is_empty() {
+        return Ok(g);
+    }
+    if let Ok(db) = std::env::var("PONTUS_GEOIP_DB") {
+        let g = mmdb_geo(&db, &ip_s, secs);
+        if !g.is_empty() {
+            return Ok(g);
+        }
+    }
+    Ok(GeoInfo::default())
+}
+
+/// Parse `geoiplookup`'s City-Edition line:
+/// `GeoIP City Edition, Rev 1: US, CA, California, Mountain View, 94043, 37.4, -122.0, …`
+/// → country, region-code, region-name, city, postal, lat, lon, …
+fn parse_geoiplookup(output: &str) -> GeoInfo {
+    let clean = |s: Option<&&str>| {
+        s.map(|v| v.trim()).filter(|v| !v.is_empty() && *v != "N/A").map(str::to_string)
+    };
+    for line in output.lines() {
+        let Some(rest) = line.trim().strip_prefix("GeoIP City Edition") else { continue };
+        let Some((_, data)) = rest.split_once(':') else { continue };
+        if data.contains("not found") {
+            continue;
+        }
+        let f: Vec<&str> = data.split(',').map(str::trim).collect();
+        let mut g = GeoInfo { region: clean(f.get(2)), city: clean(f.get(3)), latlon: None };
+        if let (Some(lat), Some(lon)) = (f.get(5), f.get(6)) {
+            let (lat, lon) = (lat.trim(), lon.trim());
+            if lat.parse::<f64>().is_ok() && lon.parse::<f64>().is_ok() {
+                g.latlon = Some(format!("{lat},{lon}"));
+            }
+        }
+        return g;
+    }
+    GeoInfo::default()
+}
+
+/// Look up city/region/lat/lon from a GeoIP2 city DB via targeted `mmdblookup`
+/// queries (one clean value each — more robust than parsing the whole-record dump).
+fn mmdb_geo(db: &str, ip: &str, secs: u64) -> GeoInfo {
+    let val = |path: &[&str]| -> Option<String> {
+        let mut args = vec!["--file", db, "--ip", ip];
+        args.extend_from_slice(path);
+        parse_mmdb_value(&run_tool("mmdblookup", &args, secs))
+    };
+    let latlon = match (val(&["location", "latitude"]), val(&["location", "longitude"])) {
+        (Some(lat), Some(lon)) => Some(format!("{lat},{lon}")),
+        _ => None,
+    };
+    GeoInfo { city: val(&["city", "names", "en"]), region: val(&["subdivisions", "0", "names", "en"]), latlon }
+}
+
+/// Extract the single value `mmdblookup` prints, e.g. `  "Mountain View" <utf8_string>`
+/// or `  37.386052 <double>`. None if the lookup found nothing.
+fn parse_mmdb_value(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.contains("No entry") || line.contains("not found")
+            || line.starts_with("Could not")
+        {
+            continue;
+        }
+        // A quoted string value ("<name>").
+        if let Some(start) = line.find('"') {
+            if let Some(len) = line[start + 1..].find('"') {
+                return Some(line[start + 1..start + 1 + len].to_string());
+            }
+        }
+        // A bare numeric value (latitude/longitude).
+        if let Some(tok) = line.split_whitespace().next() {
+            if tok.parse::<f64>().is_ok() {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Parse `key: value` WHOIS output into ownership facts, tolerant of RIR
@@ -359,6 +488,28 @@ mod tests {
         assert_eq!(w.netname.as_deref(), Some("EXTELE"));
         assert_eq!(w.abuse.as_deref(), Some("admin@example.com"));
         assert!(parse_whois("% no data\n").is_empty());
+    }
+
+    #[test]
+    fn parses_geoiplookup_city_edition() {
+        let out = "GeoIP Country Edition: US, United States\n\
+GeoIP City Edition, Rev 1: US, CA, California, Mountain View, 94043, 37.419201, -122.057404, 807, 650, 06\n";
+        let g = parse_geoiplookup(out);
+        assert_eq!(g.city.as_deref(), Some("Mountain View"));
+        assert_eq!(g.region.as_deref(), Some("California"));
+        assert_eq!(g.latlon.as_deref(), Some("37.419201,-122.057404"));
+        // No city DB → country-only output yields nothing.
+        assert!(parse_geoiplookup("GeoIP Country Edition: US, United States\n").is_empty());
+        // Explicit not-found line.
+        assert!(parse_geoiplookup("GeoIP City Edition, Rev 1: IP Address not found\n").is_empty());
+    }
+
+    #[test]
+    fn parses_mmdblookup_values() {
+        assert_eq!(parse_mmdb_value("\n  \"Mountain View\" <utf8_string>\n").as_deref(), Some("Mountain View"));
+        assert_eq!(parse_mmdb_value("\n  37.386052 <double>\n").as_deref(), Some("37.386052"));
+        assert_eq!(parse_mmdb_value("  No entry for this IP address (2.2.2.2) was found\n"), None);
+        assert_eq!(parse_mmdb_value(""), None);
     }
 
     #[test]

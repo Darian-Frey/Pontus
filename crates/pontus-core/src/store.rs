@@ -131,6 +131,9 @@ CREATE TABLE IF NOT EXISTS enrichment (
     whois_netname TEXT,
     whois_org     TEXT,
     whois_abuse   TEXT,
+    geo_city      TEXT,
+    geo_region    TEXT,
+    geo_latlon    TEXT,
     updated_at    TEXT NOT NULL
 );
 
@@ -264,6 +267,13 @@ pub struct StoredEnrichment {
     pub whois_org: Option<String>,
     #[serde(default)]
     pub whois_abuse: Option<String>,
+    /// City-level geolocation (F-027 geo), present only if `enrich --geo` ran.
+    #[serde(default)]
+    pub geo_city: Option<String>,
+    #[serde(default)]
+    pub geo_region: Option<String>,
+    #[serde(default)]
+    pub geo_latlon: Option<String>,
     pub updated_at: String,
 }
 
@@ -429,6 +439,10 @@ impl Store {
         let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN whois_netname TEXT", []);
         let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN whois_org TEXT", []);
         let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN whois_abuse TEXT", []);
+        // City-level geolocation columns on enrichment (F-027 geo).
+        let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN geo_city TEXT", []);
+        let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN geo_region TEXT", []);
+        let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN geo_latlon TEXT", []);
         Ok(Self { conn })
     }
 
@@ -697,10 +711,12 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT OR REPLACE INTO enrichment
-                (asset_id, ip, asn, asn_name, country, cloud, whois_netname, whois_org, whois_abuse, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                (asset_id, ip, asn, asn_name, country, cloud, whois_netname, whois_org, whois_abuse,
+                 geo_city, geo_region, geo_latlon, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![asset_id, ip, e.asn, e.asn_name, e.country, e.cloud,
-                    e.whois_netname, e.whois_org, e.whois_abuse, now],
+                    e.whois_netname, e.whois_org, e.whois_abuse,
+                    e.geo_city, e.geo_region, e.geo_latlon, now],
         )?;
         Ok(())
     }
@@ -711,7 +727,8 @@ impl Store {
             .conn
             .query_row(
                 "SELECT asset_id, ip, asn, asn_name, country, cloud,
-                        whois_netname, whois_org, whois_abuse, updated_at
+                        whois_netname, whois_org, whois_abuse,
+                        geo_city, geo_region, geo_latlon, updated_at
                  FROM enrichment WHERE asset_id = ?1",
                 params![asset_id],
                 |r| {
@@ -725,7 +742,10 @@ impl Store {
                         whois_netname: r.get(6)?,
                         whois_org: r.get(7)?,
                         whois_abuse: r.get(8)?,
-                        updated_at: r.get(9)?,
+                        geo_city: r.get(9)?,
+                        geo_region: r.get(10)?,
+                        geo_latlon: r.get(11)?,
+                        updated_at: r.get(12)?,
                     })
                 },
             )

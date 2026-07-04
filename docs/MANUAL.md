@@ -175,16 +175,21 @@ hostname mismatch). `http` fingerprints servers/frameworks/CMSes/JS/CDNs.
 ```bash
 pontus-cli enrich --ip 1.1.1.1          # one-off lookup, printed (no store)
 pontus-cli enrich [--db …]              # tag every public-IP asset in the store
-pontus-cli enrich [--ip … | --db …] --whois   # also add WHOIS ownership
+pontus-cli enrich [--ip … | --db …] --whois --geo   # also add WHOIS + city-geo
 ```
 
 Tags a public IP (IPv4 **or IPv6**) with its **ASN, network owner, country and
 cloud provider** (AWS/GCP/Azure/…). Data comes from Team Cymru's IP-to-ASN over DNS
-via your `dig` — no GeoIP dataset is bundled. Private/reserved/link-local addresses
-are skipped. Add **`--whois`** to also record the network name, registrant
-organisation and abuse contact via your own `whois` (off by default, since WHOIS
-servers rate-limit; a no-op if `whois` isn't installed). Enrichment (ASN + WHOIS)
-is shown in the desktop app's asset detail pane.
+via your `dig` — no dataset is bundled. Private/reserved/link-local addresses are
+skipped. Two opt-in extras (both off by default):
+
+- **`--whois`** — network name, registrant organisation and abuse contact via your
+  own `whois` (WHOIS servers rate-limit; a no-op if `whois` isn't installed).
+- **`--geo`** — city / region / lat-long from **your own local GeoIP database**,
+  read via `geoiplookup` or `mmdblookup` (set `PONTUS_GEOIP_DB` to a GeoIP2 city
+  `.mmdb`). Nothing is bundled; a no-op if no tool/DB is present.
+
+Enrichment (ASN, WHOIS, location) is shown in the desktop app's asset detail pane.
 
 ### 3.6 Credentialed scanning — `ssh-inventory`, `packages`
 
@@ -492,6 +497,7 @@ refused and nothing is written.
 | `PONTUS_API_TOKEN` | `pontus-api` | If set, a bearer token is required on every request. |
 | `PONTUS_CLI` | GUI | Path to the privileged CLI the GUI shells out to for scans. |
 | `PYO3_PYTHON` / `LD_LIBRARY_PATH` | Python plugins | Select / locate the Python interpreter at build/run time. |
+| `PONTUS_GEOIP_DB` | `enrich --geo` | Path to a GeoIP2 city `.mmdb` for `mmdblookup` (city-level geo). |
 | `XDG_CACHE_HOME` | `intel` | Overrides where the KEV/EPSS cache lives. |
 
 ### Key paths
