@@ -13,7 +13,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::Command;
 use std::time::Duration;
 
-/// Enrichment facts for one IP. All optional — a lookup may find nothing.
+/// Enrichment facts for one IP. All optional — a lookup may find nothing. The
+/// `whois_*` fields come from the user's `whois` (F-027 WHOIS), the rest from
+/// Cymru's IP-to-ASN over DNS.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Enrichment {
     pub asn: Option<u32>,
@@ -21,12 +23,47 @@ pub struct Enrichment {
     pub country: Option<String>,
     pub prefix: Option<String>,
     pub cloud: Option<String>,
+    /// WHOIS network name (`NetName:`/`netname:`).
+    pub whois_netname: Option<String>,
+    /// WHOIS registrant organisation (`OrgName:`/`org-name:`/`owner:`/`descr:`).
+    pub whois_org: Option<String>,
+    /// WHOIS abuse contact email.
+    pub whois_abuse: Option<String>,
 }
 
 impl Enrichment {
     /// True if the lookup found anything worth recording.
     pub fn is_empty(&self) -> bool {
-        self.asn.is_none() && self.asn_name.is_none() && self.country.is_none() && self.cloud.is_none()
+        self.asn.is_none()
+            && self.asn_name.is_none()
+            && self.country.is_none()
+            && self.cloud.is_none()
+            && self.whois_netname.is_none()
+            && self.whois_org.is_none()
+            && self.whois_abuse.is_none()
+    }
+
+    /// Fold WHOIS ownership facts onto this enrichment (F-027).
+    pub fn with_whois(mut self, w: WhoisInfo) -> Self {
+        self.whois_netname = w.netname;
+        self.whois_org = w.org;
+        self.whois_abuse = w.abuse;
+        self
+    }
+}
+
+/// WHOIS ownership facts for an IP (F-027): the network name, the registrant
+/// organisation and an abuse contact, parsed from the user's `whois` output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WhoisInfo {
+    pub netname: Option<String>,
+    pub org: Option<String>,
+    pub abuse: Option<String>,
+}
+
+impl WhoisInfo {
+    pub fn is_empty(&self) -> bool {
+        self.netname.is_none() && self.org.is_none() && self.abuse.is_none()
     }
 }
 
@@ -72,6 +109,65 @@ pub fn enrich_ip(ip: IpAddr, timeout: Duration) -> Result<Enrichment> {
         }
     }
     Ok(e)
+}
+
+/// Look up an IP's WHOIS ownership via the user's own `whois` (D-006, no vendored
+/// data). Non-public addresses return empty. The lookup is bounded with `timeout(1)`
+/// when present so a slow/hung RIR server can't stall a bulk enrich.
+pub fn whois_ip(ip: IpAddr, timeout: Duration) -> Result<WhoisInfo> {
+    let public = match ip {
+        IpAddr::V4(v4) => is_public(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| is_public_v6(v6), is_public),
+    };
+    if !public {
+        return Ok(WhoisInfo::default());
+    }
+    Ok(parse_whois(&run_whois(&ip.to_string(), timeout.as_secs().max(1))?))
+}
+
+/// Run `whois <ip>`, preferring `timeout <secs> whois <ip>` so it can't hang;
+/// falls back to plain `whois` if the `timeout` coreutil isn't present. A missing
+/// `whois` tool is not an error — it just yields no data (D-006: the user's tool is
+/// optional).
+fn run_whois(ip: &str, secs: u64) -> Result<String> {
+    let attempt = Command::new("timeout")
+        .args([&secs.to_string(), "whois", ip])
+        .output()
+        .or_else(|_| Command::new("whois").arg(ip).output());
+    Ok(attempt.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+}
+
+/// Parse `key: value` WHOIS output into ownership facts, tolerant of RIR
+/// differences (ARIN/RIPE/APNIC/LACNIC/AFRINIC). First value wins per field;
+/// comment (`%`/`#`) lines are ignored.
+fn parse_whois(text: &str) -> WhoisInfo {
+    let mut w = WhoisInfo::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('%') || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "netname" if w.netname.is_none() => w.netname = Some(val.to_string()),
+            // Registrant org across RIRs, best label first (first line still wins).
+            "orgname" | "organization" | "org-name" | "owner" | "descr" if w.org.is_none() => {
+                w.org = Some(val.to_string());
+            }
+            "orgabuseemail" | "abuse-mailbox" if w.abuse.is_none() => w.abuse = Some(val.to_string()),
+            // Generic fallback: any abuse-keyed line carrying an email.
+            _ if w.abuse.is_none() && key.contains("abuse") && val.contains('@') => {
+                w.abuse = Some(val.to_string());
+            }
+            _ => {}
+        }
+    }
+    w
 }
 
 /// Whether an IPv4 address is a routable, public address worth enriching.
@@ -231,6 +327,38 @@ mod tests {
         // Multi-origin: first ASN wins.
         assert_eq!(parse_origin("174 3356 | 8.0.0.0/9 | US | arin | x").unwrap().0, 174);
         assert!(parse_origin("garbage").is_none());
+    }
+
+    #[test]
+    fn parses_arin_whois() {
+        let text = "\
+#\n# ARIN WHOIS data\n#\nNetRange: 1.1.1.0 - 1.1.1.255\nNetName: APNIC-LABS\nOrganization: APNIC and Cloudflare DNS Resolver project (CLOUD14)\nOrgAbuseEmail: helpdesk@apnic.net\n";
+        let w = parse_whois(text);
+        assert_eq!(w.netname.as_deref(), Some("APNIC-LABS"));
+        assert!(w.org.as_deref().unwrap().starts_with("APNIC and Cloudflare"));
+        assert_eq!(w.abuse.as_deref(), Some("helpdesk@apnic.net"));
+    }
+
+    #[test]
+    fn parses_ripe_whois() {
+        // RIPE uses lowercase keys, % comments, and abuse-mailbox.
+        let text = "\
+% This is the RIPE Database query service.\ninetnum:        193.0.0.0 - 193.0.7.255\nnetname:        RIPE-NCC\ndescr:          RIPE Network Coordination Centre\nabuse-mailbox:  abuse@ripe.net\n";
+        let w = parse_whois(text);
+        assert_eq!(w.netname.as_deref(), Some("RIPE-NCC"));
+        assert_eq!(w.org.as_deref(), Some("RIPE Network Coordination Centre"));
+        assert_eq!(w.abuse.as_deref(), Some("abuse@ripe.net"));
+    }
+
+    #[test]
+    fn parses_lacnic_owner_and_generic_abuse() {
+        // LACNIC labels the org `owner:`; abuse comes via a generic abuse-keyed line.
+        let text = "owner:       Example Telecom\nnetname:     EXTELE\nabuse-c:     admin@example.com\n";
+        let w = parse_whois(text);
+        assert_eq!(w.org.as_deref(), Some("Example Telecom"));
+        assert_eq!(w.netname.as_deref(), Some("EXTELE"));
+        assert_eq!(w.abuse.as_deref(), Some("admin@example.com"));
+        assert!(parse_whois("% no data\n").is_empty());
     }
 
     #[test]

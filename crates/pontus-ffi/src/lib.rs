@@ -471,6 +471,7 @@ mod tests {
             country: Some("US".to_string()),
             prefix: Some("1.1.1.0/24".to_string()),
             cloud: Some("Cloudflare".to_string()),
+            ..Default::default()
         };
         store.record_enrichment(1, "1.1.1.1", &enr).unwrap();
     }

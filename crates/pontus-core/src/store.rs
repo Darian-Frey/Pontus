@@ -122,13 +122,16 @@ CREATE INDEX IF NOT EXISTS idx_packages_scan ON packages(scan_id);
 -- Enrichment facts for an asset's public IP (F-027): ASN, network owner, country
 -- and inferred cloud provider. One row per asset (the latest lookup).
 CREATE TABLE IF NOT EXISTS enrichment (
-    asset_id   INTEGER PRIMARY KEY REFERENCES assets(id),
-    ip         TEXT NOT NULL,
-    asn        INTEGER,
-    asn_name   TEXT,
-    country    TEXT,
-    cloud      TEXT,
-    updated_at TEXT NOT NULL
+    asset_id      INTEGER PRIMARY KEY REFERENCES assets(id),
+    ip            TEXT NOT NULL,
+    asn           INTEGER,
+    asn_name      TEXT,
+    country       TEXT,
+    cloud         TEXT,
+    whois_netname TEXT,
+    whois_org     TEXT,
+    whois_abuse   TEXT,
+    updated_at    TEXT NOT NULL
 );
 
 -- Single-user annotations on a durable asset (F-032): free-text tags, a note and
@@ -254,6 +257,13 @@ pub struct StoredEnrichment {
     pub asn_name: Option<String>,
     pub country: Option<String>,
     pub cloud: Option<String>,
+    /// WHOIS ownership (F-027 WHOIS), each present only if `enrich --whois` ran.
+    #[serde(default)]
+    pub whois_netname: Option<String>,
+    #[serde(default)]
+    pub whois_org: Option<String>,
+    #[serde(default)]
+    pub whois_abuse: Option<String>,
     pub updated_at: String,
 }
 
@@ -415,6 +425,10 @@ impl Store {
         // created. SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate-column
         // error just means it is already present (IMP-003).
         let _ = conn.execute("ALTER TABLE vulns ADD COLUMN version_matched INTEGER NOT NULL DEFAULT 1", []);
+        // WHOIS ownership columns on enrichment (F-027 WHOIS).
+        let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN whois_netname TEXT", []);
+        let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN whois_org TEXT", []);
+        let _ = conn.execute("ALTER TABLE enrichment ADD COLUMN whois_abuse TEXT", []);
         Ok(Self { conn })
     }
 
@@ -683,9 +697,10 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT OR REPLACE INTO enrichment
-                (asset_id, ip, asn, asn_name, country, cloud, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![asset_id, ip, e.asn, e.asn_name, e.country, e.cloud, now],
+                (asset_id, ip, asn, asn_name, country, cloud, whois_netname, whois_org, whois_abuse, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![asset_id, ip, e.asn, e.asn_name, e.country, e.cloud,
+                    e.whois_netname, e.whois_org, e.whois_abuse, now],
         )?;
         Ok(())
     }
@@ -695,7 +710,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT asset_id, ip, asn, asn_name, country, cloud, updated_at
+                "SELECT asset_id, ip, asn, asn_name, country, cloud,
+                        whois_netname, whois_org, whois_abuse, updated_at
                  FROM enrichment WHERE asset_id = ?1",
                 params![asset_id],
                 |r| {
@@ -706,7 +722,10 @@ impl Store {
                         asn_name: r.get(3)?,
                         country: r.get(4)?,
                         cloud: r.get(5)?,
-                        updated_at: r.get(6)?,
+                        whois_netname: r.get(6)?,
+                        whois_org: r.get(7)?,
+                        whois_abuse: r.get(8)?,
+                        updated_at: r.get(9)?,
                     })
                 },
             )

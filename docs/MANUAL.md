@@ -175,12 +175,16 @@ hostname mismatch). `http` fingerprints servers/frameworks/CMSes/JS/CDNs.
 ```bash
 pontus-cli enrich --ip 1.1.1.1          # one-off lookup, printed (no store)
 pontus-cli enrich [--db …]              # tag every public-IP asset in the store
+pontus-cli enrich [--ip … | --db …] --whois   # also add WHOIS ownership
 ```
 
 Tags a public IP (IPv4 **or IPv6**) with its **ASN, network owner, country and
 cloud provider** (AWS/GCP/Azure/…). Data comes from Team Cymru's IP-to-ASN over DNS
 via your `dig` — no GeoIP dataset is bundled. Private/reserved/link-local addresses
-are skipped. Enrichment is shown in the desktop app's asset detail pane.
+are skipped. Add **`--whois`** to also record the network name, registrant
+organisation and abuse contact via your own `whois` (off by default, since WHOIS
+servers rate-limit; a no-op if `whois` isn't installed). Enrichment (ASN + WHOIS)
+is shown in the desktop app's asset detail pane.
 
 ### 3.6 Credentialed scanning — `ssh-inventory`, `packages`
 

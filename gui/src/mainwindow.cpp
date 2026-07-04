@@ -880,8 +880,27 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
         if (!cloud.isEmpty()) {
             parts << cloud;
         }
-        enrichLabel_->setText(QStringLiteral("Network: %1").arg(
-            parts.isEmpty() ? QStringLiteral("—") : parts.join(QStringLiteral(" · "))));
+        QString text = QStringLiteral("Network: %1").arg(
+            parts.isEmpty() ? QStringLiteral("—") : parts.join(QStringLiteral(" · ")));
+
+        // WHOIS ownership (F-027 WHOIS), if `enrich --whois` recorded any.
+        QStringList whois;
+        const QString org = enr.value(QStringLiteral("whois_org")).toString();
+        const QString netname = enr.value(QStringLiteral("whois_netname")).toString();
+        const QString abuse = enr.value(QStringLiteral("whois_abuse")).toString();
+        if (!org.isEmpty()) {
+            whois << org;
+        }
+        if (!netname.isEmpty()) {
+            whois << netname;
+        }
+        if (!abuse.isEmpty()) {
+            whois << abuse;
+        }
+        if (!whois.isEmpty()) {
+            text += QStringLiteral("\nWHOIS: %1").arg(whois.join(QStringLiteral(" · ")));
+        }
+        enrichLabel_->setText(text);
         enrichLabel_->show();
     }
 
