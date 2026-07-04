@@ -300,6 +300,8 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
     remembered between sessions.
   - *Density* — **Comfortable** or **Compact** table row heights. Remembered
     between sessions, as are the split position and inventory column widths.
+- **Help** — *Manual* (F1) opens this manual, rendered as HTML, in your browser,
+  and *About Pontus…* shows the version and a project link.
 
 ---
 
