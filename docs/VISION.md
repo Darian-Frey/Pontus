@@ -224,8 +224,52 @@ Show the host Pontus runs on — its interfaces (IP, MAC, netmask) and listening
 **Priority:** Could · **Status:** Done (GUI)
 Each CVE in the risk view links to its authoritative detail page: double-clicking a CVE opens `https://nvd.nist.gov/vuln/detail/<id>` in the default browser (`QDesktopServices`). **Acceptance:** double-clicking a CVE opens its NVD page.
 
+---
+
+*The features below (F-038–F-047) are a themed **network-hygiene toolkit**: deeper single-host analysis, DNS/TLS/config posture, and continuous availability — turning Pontus from "scan + inventory + risk" into a broader hygiene platform. All stay inside the non-goals (no exploitation, no credential cracking, no packet-capture/IDS) and clean-room (C-001); optional integrations shell out to the user's own tools (D-006). All are **Proposed** — captured with acceptance and a reversal condition, not yet scheduled (see Phase 6 in [ROADMAP.md](ROADMAP.md)).*
+
+### F-038 Targeted deep scan
+**Priority:** Should · **Status:** Proposed
+A one-target "everything on" preset that orchestrates the existing passes against a single host: full TCP + common UDP ports, service/version, OS, TLS + web-tech inspection, vulnerability assessment, traceroute, enrichment and plugins — in one command/action, results recorded as ordinary observations. Not a new engine; a curated composition of F-002/F-012/F-013/F-015/F-016/F-017/F-027. **Acceptance:** `pontus-cli deepscan <host>` (and a GUI "Deep scan" action) runs the full battery against one scoped target and records a single rich observation. **Reversal:** withdraw if the preset adds nothing over documenting a flag combination, or if "deep" scans prove too slow/noisy to be useful.
+
+### F-039 Standalone traceroute & AS-path
+**Priority:** Should · **Status:** Proposed
+A user-facing traceroute distinct from the scan-time topology recording (F-009): `pontus-cli traceroute <url|ip>` resolves a hostname, traces every hop with per-hop **RTTs**, supports **IPv6**, and annotates each hop with its **ASN/owner** via the enrichment lookup (F-027) to show the AS-path the traffic crosses. **Acceptance:** tracing a public host prints an ordered hop list with latency and the AS/owner of each responding hop, for both IPv4 and IPv6. **Reversal:** withdraw if it merely duplicates F-009 without the RTT/AS-path value, or if per-hop enrichment is too unreliable to trust.
+
+### F-040 OS-guess reconciliation
+**Priority:** Should · **Status:** Proposed
+Merge every OS signal Pontus already collects — the passive stack fingerprint (F-013), volunteered banner tokens, the credentialed SSH `/etc/os-release` (F-022, exact), and SMB/SNMP disclosures — into one best-guess OS with a confidence and an **evidence trail**, preferring authoritative (credentialed) evidence when present. Clean-room by construction (only host-volunteered data; never `nmap-os-db`, C-001). **Acceptance:** an asset with both a passive guess and a credentialed OS shows one reconciled OS citing its strongest evidence, and confidence rises when signals agree. **Reversal:** withdraw if reconciliation doesn't beat the single strongest signal, or if it adds confusing ambiguity.
+
+### F-041 DNS enumeration & hygiene
+**Priority:** Should · **Status:** Proposed
+A DNS toolkit over the user's `dig` (D-006): forward/reverse resolution, record enumeration (A/AAAA/MX/NS/TXT/CAA/SOA), **DNSSEC validation**, and two posture checks — **zone-transfer (AXFR) misconfiguration** (a server that hands over its whole zone) and **open recursive resolver** detection. Findings recorded against the asset. **Acceptance:** run against a DNS server, it reports the records and flags an allowed AXFR or an open resolver. **Reversal:** withdraw if the checks can't be done reliably without vendoring a resolver library (which the dependency/clean-room posture disfavours).
+
+### F-042 Certificate inventory & expiry monitoring
+**Priority:** Should · **Status:** Proposed
+Aggregate every TLS certificate Pontus inspects (F-016) into an estate-wide **certificate inventory** — issuer/subject/SAN/expiry per host-port — with an **expiry dashboard** (soonest-first) and daemon **alerts** for "expires within N days" (F-019). Includes an optional SSL-Labs-style **posture grade (A–F)** derived from the existing protocol/cipher/cert findings. **Acceptance:** the GUI lists all known certificates sorted by expiry, and a certificate nearing expiry raises a daemon alert. **Reversal:** withdraw the dashboard if certificate capture stays too sparse (few TLS ports scanned) to justify a dedicated view.
+
+### F-043 Certificate-transparency asset discovery
+**Priority:** Could · **Status:** Proposed
+Discover hostnames/subdomains for a domain from **public certificate-transparency logs** (e.g. crt.sh) — passive external-attack-surface discovery that seeds the inventory with names to (optionally, in-scope) scan. Read-only queries to a public log; never scans out-of-scope hosts. **Acceptance:** given a domain, it lists the hostnames appearing in CT logs and offers to add in-scope ones as assets. **Reversal:** withdraw if CT sources become unreliable/paywalled or the results are too noisy to be actionable. *(Promoted from the earlier "passive recon ingestion" candidate.)*
+
+### F-044 Availability & latency monitoring
+**Priority:** Should · **Status:** Proposed
+Continuous per-host **RTT and uptime** as a time-series, driven by the daemon (F-018), feeding the risk/time-travel views — "is it up, is latency trending worse." Alerts on host-down and latency-threshold breaches (F-019). **Acceptance:** a monitored host accrues an RTT/uptime history, and a host going down or breaching a latency threshold fires exactly one alert. **Reversal:** withdraw if it duplicates the existing up/down observation without useful trend signal, or if it pushes Pontus toward being a general-purpose monitoring system (scope creep).
+
+### F-045 Exposure & misconfiguration checks
+**Priority:** Should · **Status:** Proposed
+Defensive **config-level findings** that complement CVE intel — reachability/misconfiguration, never exploitation: open DNS resolver, SMTP open relay, rogue/multiple DHCP servers, and **unauthenticated** management/data services (Docker/Kubernetes API, Redis/Elasticsearch/Mongo, IPMI/BMC). Implemented as first-party plugins over the host-capability model where possible (F-021), keeping core lean. **Acceptance:** scanning a host exposing an unauthenticated management service or an open relay produces a corresponding finding. **Reversal:** withdraw any check that can't be done without authenticating or sending disruptive traffic (would cross the non-goals).
+
+### F-046 Deeper service enumeration
+**Priority:** Could · **Status:** Proposed
+Pull inventory depth from what services already announce: an **SNMP walk** (a remaining F-022 follow-up) plus **NetBIOS / mDNS / LLDP** name-and-service enumeration, attaching the discovered system/name/neighbour data to the asset. **Acceptance:** an SNMP-enabled host yields walked OIDs, and an mDNS/NetBIOS/LLDP-announcing host yields its advertised names/services. **Reversal:** withdraw a protocol if a clean-room codec proves impractical and no user tool exists to shell out to.
+
+### F-047 Passive host discovery
+**Priority:** Could · **Status:** Proposed *(needs a D-NNN decision)*
+A listen-only discovery mode that inventories hosts from **broadcast announcements** (ARP, mDNS, DHCP, LLDP) with near-zero packets sent — ultra-low-noise, suited to sensitive networks. **Boundary note:** this brushes against the "no packet-capture/IDS" non-goal; passive *discovery* (reading link-local announcements to enumerate hosts) is arguably distinct from traffic capture/inspection, but adopting it requires an explicit **D-NNN decision** ratifying that boundary before any build. **Acceptance:** with no active scan, hosts announcing themselves are recorded as assets. **Reversal:** do not build (or withdraw) if the boundary can't be drawn cleanly against the packet-capture/IDS non-goal.
+
 ## Candidate features (uncommitted)
 
-- Passive recon ingestion (certificate-transparency logs, Shodan/Censys via user API keys)
-- Multi-user shared asset DB with tagging, notes and ownership / RBAC
-- ML-assisted OS fingerprinting to extend the native corpus
+- External recon ingestion via the user's own API keys (Shodan / Censys) — certificate-transparency discovery is now promoted to F-043
+- Multi-user shared asset DB with RBAC — the single-user annotation half shipped as F-032; the multi-user/RBAC half remains uncommitted
+- ML-assisted OS fingerprinting to extend the native corpus — a heavier alternative to the evidence-reconciliation approach of F-040
