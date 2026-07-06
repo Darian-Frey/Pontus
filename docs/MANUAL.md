@@ -195,6 +195,20 @@ Traces the network path to a host (IP, hostname or URL), printing each hop's
 shells out to your own `traceroute` (`--ipv6` for IPv6) and is scope-enforced on
 the resolved target (defaults to the target).
 
+**DNS records & hygiene — `dns`**
+
+```bash
+pontus-cli dns example.com                 # records + DNSSEC, then hygiene probes
+pontus-cli dns example.com --server 1.1.1.1 # query/probe a specific server
+pontus-cli dns example.com --no-hygiene     # records only
+```
+
+Enumerates a domain's records (A/AAAA/NS/MX/TXT/CAA/SOA) and DNSSEC status, then
+checks two misconfigurations over your `dig`: whether a nameserver allows a full
+**zone transfer (AXFR)** and whether a server is an **open recursive resolver**.
+The probed nameservers are scope-enforced (default scope = the domain's own
+nameservers); out-of-scope servers are skipped.
+
 ### 3.5 Enrichment — `enrich`
 
 ```bash

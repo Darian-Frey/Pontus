@@ -101,7 +101,7 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 - [x] Targeted deep scan — one-target "everything on" preset (F-038)
 - [x] Standalone traceroute with RTTs, IPv6 and per-hop AS-path enrichment (F-039)
 - [ ] OS-guess reconciliation across passive/banner/credentialed/SMB/SNMP evidence (F-040)
-- [ ] DNS enumeration & hygiene — records, DNSSEC, AXFR & open-resolver checks (F-041)
+- [x] DNS enumeration & hygiene — records, DNSSEC, AXFR & open-resolver checks (F-041)
 - [ ] Certificate inventory & expiry monitoring, with a TLS posture grade (F-042)
 - [ ] Certificate-transparency asset discovery (F-043)
 - [ ] Availability & latency monitoring (F-044)

@@ -12,6 +12,7 @@ pub mod cred;
 pub mod detect;
 pub mod diff;
 pub mod discovery;
+pub mod dns;
 pub mod enrich;
 pub mod export;
 pub mod error;
