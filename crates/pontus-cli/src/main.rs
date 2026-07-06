@@ -204,6 +204,27 @@ enum Command {
     Tls(TlsArgs),
     /// Identify the web technology stack of an HTTP(S) endpoint (F-017).
     Http(HttpArgs),
+    /// DNS enumeration & hygiene (F-041): a domain's records + DNSSEC, plus
+    /// zone-transfer (AXFR) and open-resolver misconfiguration checks over your
+    /// `dig`. The probed nameservers are scope-enforced (F-007).
+    Dns {
+        /// Domain to enumerate.
+        domain: String,
+        /// DNS server to query records through and to probe for hygiene. Defaults
+        /// to the system resolver for records and the domain's own nameservers
+        /// (its NS records) for the AXFR/open-resolver probes.
+        #[arg(long, value_name = "IP|HOST")]
+        server: Option<String>,
+        /// Authorised scope for the probed server(s) (F-007). Defaults to them.
+        #[arg(long = "scope", value_name = "CIDR|IP")]
+        scope: Vec<String>,
+        /// Per-query timeout, seconds.
+        #[arg(long, default_value_t = 3)]
+        timeout_s: u64,
+        /// Only enumerate records; skip the AXFR + open-resolver hygiene probes.
+        #[arg(long)]
+        no_hygiene: bool,
+    },
     /// Gather installed-package inventory from a host over SSH with user-supplied
     /// credentials (F-022). Scope-enforced; records packages against the asset.
     SshInventory(SshInventoryArgs),
@@ -499,6 +520,9 @@ async fn main() -> ExitCode {
         }
         Command::Tls(args) => run_tls(args),
         Command::Http(args) => run_http(args),
+        Command::Dns { domain, server, scope, timeout_s, no_hygiene } => {
+            run_dns(&domain, server, scope, timeout_s, no_hygiene)
+        }
         Command::SshInventory(args) => run_ssh_inventory(args),
         Command::Netinfo => run_netinfo(),
     };
@@ -1541,6 +1565,90 @@ fn print_hop(h: &pontus_core::asroute::TraceHop) {
         }
     };
     println!("{:>3}  {body}", h.ttl);
+}
+
+/// F-041: enumerate a domain's DNS records + DNSSEC, then probe its nameservers
+/// for AXFR and open-resolver misconfigurations.
+fn run_dns(
+    domain: &str,
+    server: Option<String>,
+    scope_specs: Vec<String>,
+    timeout_s: u64,
+    no_hygiene: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    let timeout = Duration::from_secs(timeout_s.max(1));
+
+    let recs = pontus_core::dns::records(domain, server.as_deref(), timeout)?;
+    print_dns_records(domain, &recs);
+
+    if no_hygiene {
+        return Ok(());
+    }
+
+    // Servers to probe: --server, else the domain's own nameservers (NS records).
+    let servers: Vec<String> = match &server {
+        Some(s) => vec![s.clone()],
+        None => recs.ns.iter().map(|ns| ns.trim_end_matches('.').to_string()).collect(),
+    };
+    if servers.is_empty() {
+        println!("\nhygiene: no nameservers found to probe");
+        return Ok(());
+    }
+
+    // Resolve each server for the scope check (F-007); default scope to them.
+    let mut resolved: Vec<(String, IpAddr)> = Vec::new();
+    for s in &servers {
+        if let Ok(ip) = s.parse::<IpAddr>() {
+            resolved.push((s.clone(), ip));
+        } else if let Ok(mut it) = (s.as_str(), 0u16).to_socket_addrs() {
+            if let Some(sa) = it.next() {
+                resolved.push((s.clone(), sa.ip()));
+            }
+        }
+    }
+    let scope_specs = if scope_specs.is_empty() {
+        resolved.iter().map(|(_, ip)| ip.to_string()).collect()
+    } else {
+        scope_specs
+    };
+    let scope = Scope::parse(&scope_specs)?;
+
+    println!("\nhygiene:");
+    for (s, ip) in &resolved {
+        if !scope.contains(*ip) {
+            println!("  {s} ({ip}) — skipped (out of scope)");
+            continue;
+        }
+        match pontus_core::dns::axfr(domain, s, timeout)? {
+            Some(zone) => println!("  ⚠ {s}: zone transfer (AXFR) ALLOWED — {} records exposed", zone.len()),
+            None => println!("  {s}: AXFR refused (good)"),
+        }
+        if pontus_core::dns::open_resolver(s, timeout)? {
+            println!("  ⚠ {s}: OPEN recursive resolver");
+        } else {
+            println!("  {s}: not an open resolver (good)");
+        }
+    }
+    Ok(())
+}
+
+fn print_dns_records(domain: &str, recs: &pontus_core::dns::DnsRecords) {
+    println!("dns: {domain}{}", if recs.dnssec { "   [DNSSEC signed]" } else { "" });
+    let line = |label: &str, vals: &[String]| {
+        if !vals.is_empty() {
+            println!("  {label:<5} {}", vals.join(", "));
+        }
+    };
+    line("A", &recs.a);
+    line("AAAA", &recs.aaaa);
+    line("NS", &recs.ns);
+    line("MX", &recs.mx);
+    line("TXT", &recs.txt);
+    line("CAA", &recs.caa);
+    if let Some(soa) = &recs.soa {
+        println!("  {:<5} {soa}", "SOA");
+    }
 }
 
 fn run_tls(args: TlsArgs) -> Result<(), Box<dyn std::error::Error>> {
