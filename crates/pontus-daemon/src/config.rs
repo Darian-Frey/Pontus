@@ -33,6 +33,10 @@ pub struct Config {
     /// Alert rules evaluated against drift after each scheduled scan (F-019).
     #[serde(rename = "alert", default)]
     pub alerts: Vec<AlertRule>,
+    /// Availability & latency monitors (F-044). Each `[[monitor]]` probes a range
+    /// on its own fast cadence, separate from the heavier scan jobs.
+    #[serde(rename = "monitor", default)]
+    pub monitors: Vec<Monitor>,
     /// Certificate-expiry monitoring evaluated after each scan (F-042). Optional;
     /// present only when a `[cert_expiry]` table is configured.
     #[serde(default)]
@@ -168,6 +172,37 @@ pub struct Job {
     pub no_traceroute: bool,
 }
 
+/// An availability-monitoring job (F-044): probe a target range for reachability
+/// and RTT on a fast cadence, recording a time-series and alerting on a host going
+/// down or latency crossing a threshold. Lightweight — it shells out to
+/// `pontus-cli monitor`, not a full scan.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Monitor {
+    /// Human label, used in logs. Must be unique across monitors.
+    pub name: String,
+    /// Target host or range to probe (`pontus-cli monitor <targets>`).
+    pub targets: String,
+    /// How often to probe, e.g. `30s`, `1m`, `5m`.
+    pub interval: String,
+    /// Authorised scope(s). Defaults to the targets; enforced by the CLI (F-007).
+    #[serde(default)]
+    pub scope: Vec<String>,
+    /// Probes per host per run (`--count`); the sample is up if any answered.
+    #[serde(default)]
+    pub count: Option<u32>,
+    /// Per-probe timeout in milliseconds (`--wait-ms`).
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+    /// Alert when a host's RTT crosses above this many milliseconds. Omit to alert
+    /// only on host-down.
+    #[serde(default)]
+    pub latency_ms: Option<f64>,
+    /// Channels to deliver availability alerts to (names from [`KNOWN_CHANNELS`]).
+    #[serde(default)]
+    pub channels: Vec<String>,
+}
+
 fn default_db() -> String {
     "pontus.db".to_string()
 }
@@ -201,8 +236,8 @@ impl Config {
     /// Reject configs that would fail at run time: no jobs, blank/duplicate names,
     /// empty targets, or an unparseable interval.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.jobs.is_empty() {
-            return Err(ConfigError::Invalid("no [[job]] entries defined".into()));
+        if self.jobs.is_empty() && self.monitors.is_empty() {
+            return Err(ConfigError::Invalid("no [[job]] or [[monitor]] entries defined".into()));
         }
         let mut seen = std::collections::HashSet::new();
         for job in &self.jobs {
@@ -232,6 +267,26 @@ impl Config {
             }
             for ch in &a.channels {
                 self.check_channel(&format!("alert {:?}", a.name), ch)?;
+            }
+        }
+
+        // Availability monitors (F-044): unique names, non-empty targets, a
+        // parseable interval, and known/configured channels when alerting.
+        let mut monitor_names = std::collections::HashSet::new();
+        for m in &self.monitors {
+            if m.name.trim().is_empty() {
+                return Err(ConfigError::Invalid("a monitor has an empty name".into()));
+            }
+            if !monitor_names.insert(m.name.as_str()) {
+                return Err(ConfigError::Invalid(format!("duplicate monitor name {:?}", m.name)));
+            }
+            if m.targets.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!("monitor {:?} has empty targets", m.name)));
+            }
+            parse_duration(&m.interval)
+                .map_err(|e| ConfigError::Invalid(format!("monitor {:?}: {e}", m.name)))?;
+            for ch in &m.channels {
+                self.check_channel(&format!("monitor {:?}", m.name), ch)?;
             }
         }
 
@@ -313,6 +368,22 @@ impl Job {
     }
 
     /// The parsed rescan interval. Safe to unwrap after `validate()`.
+    pub fn interval(&self) -> Duration {
+        parse_duration(&self.interval).expect("interval validated at load")
+    }
+}
+
+impl Monitor {
+    /// The scope to enforce: explicit scopes if given, else the target range.
+    pub fn effective_scope(&self) -> Vec<String> {
+        if self.scope.is_empty() {
+            vec![self.targets.clone()]
+        } else {
+            self.scope.clone()
+        }
+    }
+
+    /// The parsed probe interval. Safe to unwrap after `validate()`.
     pub fn interval(&self) -> Duration {
         parse_duration(&self.interval).expect("interval validated at load")
     }
@@ -417,6 +488,7 @@ mod tests {
             run_at_start: true,
             jobs,
             alerts: vec![],
+            monitors: vec![],
             cert_expiry: None,
             channels: Channels::default(),
         };
@@ -443,6 +515,46 @@ channels = ["slack"]
         // slack channel referenced but no [channels.slack] url configured.
         let cfg: Config = toml::from_str(text).unwrap();
         assert!(cfg.validate().is_err(), "slack channel has no url");
+    }
+
+    #[test]
+    fn monitor_parses_validates_and_defaults_scope() {
+        let text = r#"
+[[monitor]]
+name = "gw"
+targets = "192.168.1.1"
+interval = "30s"
+latency_ms = 100.0
+channels = ["log"]
+"#;
+        let cfg: Config = toml::from_str(text).unwrap();
+        cfg.validate().unwrap();
+        let m = &cfg.monitors[0];
+        assert_eq!(m.effective_scope(), vec!["192.168.1.1"], "scope defaults to targets");
+        assert_eq!(m.interval(), Duration::from_secs(30));
+        assert_eq!(m.latency_ms, Some(100.0));
+    }
+
+    #[test]
+    fn monitor_only_config_is_valid_and_rejects_bad_channel() {
+        // A config with only monitors (no [[job]]) is allowed.
+        let ok = r#"
+[[monitor]]
+name = "m"
+targets = "10.0.0.0/24"
+interval = "1m"
+"#;
+        toml::from_str::<Config>(ok).unwrap().validate().unwrap();
+
+        // A monitor referencing an unconfigured channel is rejected.
+        let bad = r#"
+[[monitor]]
+name = "m"
+targets = "10.0.0.0/24"
+interval = "1m"
+channels = ["slack"]
+"#;
+        assert!(toml::from_str::<Config>(bad).unwrap().validate().is_err());
     }
 
     #[test]

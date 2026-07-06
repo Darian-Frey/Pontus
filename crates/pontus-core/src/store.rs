@@ -149,6 +149,19 @@ CREATE TABLE IF NOT EXISTS annotations (
     updated_at TEXT NOT NULL
 );
 
+-- Availability & latency time-series (F-044): one row per probe of an asset. A
+-- genuine append-only series (unlike enrichment/os_signals), feeding uptime and
+-- RTT-trend views — deliberately off the observation path so a 30-second monitor
+-- cadence doesn't flood the scan/observation history (the D-007 caution).
+CREATE TABLE IF NOT EXISTS availability (
+    id         INTEGER PRIMARY KEY,
+    asset_id   INTEGER NOT NULL REFERENCES assets(id),
+    checked_at TEXT NOT NULL,
+    up         INTEGER NOT NULL,   -- 0/1
+    rtt_ms     REAL                -- NULL when down (or up without a timing)
+);
+CREATE INDEX IF NOT EXISTS ix_availability_asset ON availability(asset_id, id);
+
 -- OS signals per asset, one row per (asset, source), for reconciliation (F-040).
 -- Derived current-best metadata like enrichment — the latest signal from each
 -- source, off the append-only observation path (the per-scan os_guess still lives
@@ -377,6 +390,32 @@ pub struct CertRecord {
     pub findings: Vec<String>,
     /// SSL-Labs-style posture grade (A–F).
     pub grade: String,
+}
+
+/// One point in an asset's availability time-series (F-044).
+#[derive(Debug, Clone, Serialize)]
+pub struct AvailPoint {
+    pub checked_at: String,
+    pub up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<f64>,
+}
+
+/// An asset's availability at a glance (F-044): its latest status plus uptime/RTT
+/// statistics over the recent window — the estate availability view.
+#[derive(Debug, Clone, Serialize)]
+pub struct AvailAssetSummary {
+    pub asset_id: i64,
+    pub identity: String,
+    pub ip: Option<String>,
+    /// Whether the most recent probe found the host up.
+    pub up: bool,
+    pub last_checked: String,
+    pub samples: usize,
+    pub uptime: f64,
+    pub rtt_min: Option<f64>,
+    pub rtt_mean: Option<f64>,
+    pub rtt_max: Option<f64>,
 }
 
 /// A service and how many assets currently expose it (F-031 dashboard).
@@ -998,6 +1037,99 @@ impl Store {
             (None, None) => std::cmp::Ordering::Equal,
         });
         Ok(certs)
+    }
+
+    /// Record one availability probe against the resolved asset (F-044). Resolves
+    /// (or creates) the asset from `sig` without writing an observation, then
+    /// appends a sample. Returns the asset id.
+    pub fn record_availability(&self, sig: &IdentitySignals, sample: &crate::avail::Sample) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        let asset_id = identity::resolve(&self.conn, sig, &now)?;
+        self.conn.execute(
+            "INSERT INTO availability (asset_id, checked_at, up, rtt_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![asset_id, now, sample.up as i64, sample.rtt_ms],
+        )?;
+        Ok(asset_id)
+    }
+
+    /// An asset's most recent availability samples, newest first, up to `limit`.
+    pub fn recent_availability(&self, asset_id: i64, limit: i64) -> Result<Vec<crate::avail::Sample>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT up, rtt_ms FROM availability WHERE asset_id = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![asset_id, limit], |r| {
+            Ok(crate::avail::Sample { up: r.get::<_, i64>(0)? != 0, rtt_ms: r.get(1)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// An asset's availability history (oldest → newest) with timestamps, up to
+    /// `limit` most-recent points, for the latency-trend view (F-044).
+    pub fn availability_history(&self, asset_id: i64, limit: i64) -> Result<Vec<AvailPoint>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT checked_at, up, rtt_ms FROM
+                (SELECT id, checked_at, up, rtt_ms FROM availability
+                 WHERE asset_id = ?1 ORDER BY id DESC LIMIT ?2)
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![asset_id, limit], |r| {
+            Ok(AvailPoint { checked_at: r.get(0)?, up: r.get::<_, i64>(1)? != 0, rtt_ms: r.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Estate availability summary (F-044): every asset that has been probed, with
+    /// its latest status and uptime/RTT statistics over its recent `window`
+    /// samples. Down-then-slowest first is left to the caller; rows come
+    /// worst-uptime first so a flapping host surfaces at the top.
+    pub fn availability_summary(&self, window: i64) -> Result<Vec<AvailAssetSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT a.id, a.identity_value, a.last_ip
+             FROM assets a JOIN availability v ON v.asset_id = a.id",
+        )?;
+        let assets: Vec<(i64, String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut out = Vec::new();
+        for (id, identity, ip) in assets {
+            // Newest-first window for the stats; the first row is the latest probe.
+            let mut stmt = self.conn.prepare(
+                "SELECT checked_at, up, rtt_ms FROM availability
+                 WHERE asset_id = ?1 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows: Vec<(String, bool, Option<f64>)> = stmt
+                .query_map(params![id, window], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let Some((last_checked, latest_up, _)) = rows.first().cloned() else { continue };
+            let samples: Vec<crate::avail::Sample> = rows
+                .iter()
+                .map(|(_, up, rtt)| crate::avail::Sample { up: *up, rtt_ms: *rtt })
+                .collect();
+            let s = crate::avail::stats(&samples);
+            out.push(AvailAssetSummary {
+                asset_id: id,
+                identity,
+                ip,
+                up: latest_up,
+                last_checked,
+                samples: s.samples,
+                uptime: s.uptime,
+                rtt_min: s.rtt_min,
+                rtt_mean: s.rtt_mean,
+                rtt_max: s.rtt_max,
+            });
+        }
+        // Worst uptime first; ties by slowest mean RTT so a laggy host bubbles up.
+        out.sort_by(|a, b| {
+            a.uptime
+                .partial_cmp(&b.uptime)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.rtt_mean.unwrap_or(0.0).total_cmp(&a.rtt_mean.unwrap_or(0.0)))
+        });
+        Ok(out)
     }
 
     /// Hosts ranked by the C-002 exploitation-weighted risk model (F-015).

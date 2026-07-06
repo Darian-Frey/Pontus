@@ -94,3 +94,28 @@ channels = ["log", "slack"]
 [cert_expiry]
 within = "30d"
 channels = ["log", "slack"]
+
+# --- Availability & latency monitoring (F-044) ---
+#
+# A [[monitor]] probes a target range for reachability + RTT on its own (usually
+# fast) cadence, separate from the heavier scan jobs, recording a time-series
+# (`pontus-cli availability` / the GUI show it). It shells out to `pontus-cli
+# monitor`, which uses a native ICMP echo with CAP_NET_RAW or an unprivileged
+# TCP-connect timing otherwise. With `channels` set it alerts once when a host
+# goes down or its RTT crosses `latency_ms` — only on the transition, so a host
+# that stays down/slow isn't re-announced.
+
+[[monitor]]
+name = "gateway-latency"
+targets = "192.168.1.1"
+interval = "30s"
+scope = ["192.168.1.1"]
+count = 3               # probes per run; the sample is up if any answered
+latency_ms = 50.0       # alert when RTT crosses 50 ms (omit for down-only)
+channels = ["log", "slack"]
+
+# A silent, recording-only monitor of the whole LAN (no channels → no alerts).
+# [[monitor]]
+# name = "lan-uptime"
+# targets = "192.168.1.0/24"
+# interval = "2m"
