@@ -148,6 +148,21 @@ CREATE TABLE IF NOT EXISTS annotations (
     owner      TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+
+-- OS signals per asset, one row per (asset, source), for reconciliation (F-040).
+-- Derived current-best metadata like enrichment — the latest signal from each
+-- source, off the append-only observation path (the per-scan os_guess still lives
+-- on observations for history/time-travel). reconcile() merges these into one guess.
+CREATE TABLE IF NOT EXISTS os_signals (
+    asset_id   INTEGER NOT NULL REFERENCES assets(id),
+    source     TEXT NOT NULL,             -- credentialed | snmp | smb | passive
+    family     TEXT NOT NULL,
+    detail     TEXT,
+    confidence REAL NOT NULL,
+    evidence   TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (asset_id, source)
+);
 "#;
 
 /// A scan's audit record, for listing and diff headers.
@@ -771,6 +786,43 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// Record (or replace) one source's OS signal for an asset (F-040). One row per
+    /// (asset, source) — the latest signal from that source refines the earlier one.
+    pub fn record_os_signal(&self, asset_id: i64, s: &crate::osrecon::OsSignal) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT OR REPLACE INTO os_signals
+                (asset_id, source, family, detail, confidence, evidence, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![asset_id, s.source.as_str(), s.family, s.detail, s.confidence, s.evidence, now],
+        )?;
+        Ok(())
+    }
+
+    /// Every OS signal recorded for an asset (F-040), for reconciliation.
+    pub fn os_signals_for_asset(&self, asset_id: i64) -> Result<Vec<crate::osrecon::OsSignal>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT source, family, detail, confidence, evidence
+             FROM os_signals WHERE asset_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![asset_id], |r| {
+            Ok(crate::osrecon::OsSignal {
+                source: crate::osrecon::OsSource::from_key(&r.get::<_, String>(0)?),
+                family: r.get(1)?,
+                detail: r.get(2)?,
+                confidence: r.get(3)?,
+                evidence: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The reconciled OS for an asset (F-040): merge its stored signals into one
+    /// best guess with a confidence and an evidence trail. `None` when no signals.
+    pub fn reconciled_os(&self, asset_id: i64) -> Result<Option<crate::osrecon::ReconciledOs>> {
+        Ok(crate::osrecon::reconcile(&self.os_signals_for_asset(asset_id)?))
     }
 
     /// Set (or replace) an asset's annotation (F-032): tags, note and owner. Tags

@@ -82,6 +82,7 @@ private:
     QLabel* detailHeader_ = nullptr;
     QLabel* macLabel_ = nullptr;
     QLabel* enrichLabel_ = nullptr; // ASN/owner/country/cloud (F-027)
+    QLabel* osLabel_ = nullptr;     // reconciled OS + evidence trail (F-040)
     QTableWidget* history_ = nullptr;
     RiskTimelineWidget* riskTimeline_ = nullptr;
     QTextEdit* inspection_ = nullptr;

@@ -458,6 +458,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     enrichLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     enrichLabel_->setWordWrap(true);
     enrichLabel_->hide();
+    osLabel_ = new QLabel; // reconciled OS + evidence (F-040); hidden until signals exist
+    osLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    osLabel_->setWordWrap(true);
+    osLabel_->setToolTip(QStringLiteral("Reconciled OS — every collected signal merged"));
+    osLabel_->hide();
     history_ = new QTableWidget;
     history_->setColumnCount(6);
     history_->setHorizontalHeaderLabels({"Observed at", "Scan", "IP", "Up", "OS", "Open ports"});
@@ -515,6 +520,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     rightLayout->setSpacing(8);
     rightLayout->addWidget(detailHeader_);
     rightLayout->addWidget(macLabel_);
+    rightLayout->addWidget(osLabel_);
     rightLayout->addWidget(enrichLabel_);
     rightLayout->addWidget(annBox);
     rightLayout->addWidget(history_, 3);
@@ -1061,6 +1067,9 @@ void MainWindow::reload() {
     if (enrichLabel_) {
         enrichLabel_->hide();
     }
+    if (osLabel_) {
+        osLabel_->hide();
+    }
     if (riskTimeline_) {
         riskTimeline_->setPoints({});
     }
@@ -1188,6 +1197,30 @@ void MainWindow::showHistory(long long assetId, const QString& identity, const Q
 
     // Risk timeline (F-034): exposure/risk charted across the asset's scans.
     riskTimeline_->setPoints(client_.assetRiskTimeline(assetId));
+
+    // Reconciled OS (F-040): every collected OS signal merged into one guess with
+    // an evidence trail. Hidden when the asset has no OS signals yet.
+    const QJsonObject os = client_.reconciledOs(assetId);
+    if (os.isEmpty()) {
+        osLabel_->hide();
+    } else {
+        const QString detail = os.value(QStringLiteral("detail")).toString();
+        const QString family = os.value(QStringLiteral("family")).toString();
+        const QString label = detail.isEmpty() ? family
+                              : detail.startsWith(family) ? detail
+                              : QStringLiteral("%1 (%2)").arg(family, detail);
+        const int conf = qRound(os.value(QStringLiteral("confidence")).toDouble() * 100.0);
+        QString html = QStringLiteral("<b>OS:</b> %1 &mdash; %2%")
+                           .arg(label.toHtmlEscaped())
+                           .arg(conf);
+        const QJsonArray evidence = os.value(QStringLiteral("evidence")).toArray();
+        for (const QJsonValue& e : evidence) {
+            html += QStringLiteral("<br><span style='color:gray'>&nbsp;&nbsp;%1</span>")
+                        .arg(e.toString().toHtmlEscaped());
+        }
+        osLabel_->setText(html);
+        osLabel_->show();
+    }
 
     // Enrichment (F-027): ASN / owner / country / cloud for a public IP. Hidden
     // when the asset has not been enriched (e.g. a private-IP LAN host).

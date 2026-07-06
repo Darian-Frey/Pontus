@@ -111,6 +111,16 @@ enum Command {
         #[arg(long, value_name = "N")]
         expiring: Option<i64>,
     },
+    /// Show each asset's reconciled OS — every collected signal (passive
+    /// fingerprint, credentialed os-release, …) merged into one best guess with a
+    /// confidence and an evidence trail (F-040).
+    Os {
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+        /// Show the full per-source evidence trail for each asset.
+        #[arg(long)]
+        evidence: bool,
+    },
     /// List installed packages gathered by a credentialed scan (F-022).
     Packages {
         #[arg(long, default_value = "pontus.db")]
@@ -511,6 +521,7 @@ async fn main() -> ExitCode {
         Command::Assets { db } => list_assets(&db),
         Command::Overview { db } => print_overview(&db),
         Command::Certs { db, expiring } => list_certs(&db, expiring),
+        Command::Os { db, evidence } => list_os(&db, evidence),
         Command::Annotate { asset, db, tags, note, owner, clear } => {
             annotate(&db, asset, tags, note, owner, clear)
         }
@@ -771,6 +782,19 @@ async fn run_scan(args: ScanArgs) -> Result<(), Box<dyn std::error::Error>> {
         };
         let asset_id = store.record(&sig, scan_id, &state)?;
         up += 1;
+
+        // Record the passive fingerprint as an OS signal for reconciliation (F-040):
+        // one row per (asset, source), refined by any later credentialed pass.
+        if let Some(g) = &os_guess {
+            let signal = pontus_core::osrecon::OsSignal {
+                source: pontus_core::osrecon::OsSource::Passive,
+                family: g.family.clone(),
+                detail: g.detail.clone(),
+                confidence: g.confidence,
+                evidence: g.evidence.join(", "),
+            };
+            store.record_os_signal(asset_id, &signal)?;
+        }
 
         // Match detected products to CVEs and enrich (F-015). Products come from
         // two sources, deduped: the service detector, and — so the clean-room
@@ -1065,6 +1089,35 @@ fn list_certs(db: &str, expiring: Option<i64>) -> Result<(), Box<dyn std::error:
             days,
             c.subject.as_deref().unwrap_or("-"),
         );
+    }
+    Ok(())
+}
+
+/// Show each asset's reconciled OS (F-040): its collected signals merged into one
+/// best guess with a confidence and, with `--evidence`, the full source trail.
+fn list_os(db: &str, evidence: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::open(db)?;
+    let assets = store.list_assets()?;
+    let mut shown = 0u64;
+    if !evidence {
+        println!("{:<24}  {:<28}  {:>4}  SOURCES", "HOST", "OS", "CONF");
+    }
+    for a in &assets {
+        let Some(os) = store.reconciled_os(a.id)? else { continue };
+        shown += 1;
+        let host = a.last_ip.as_deref().unwrap_or(&a.identity_value);
+        let conf = (os.confidence * 100.0).round() as u32;
+        if evidence {
+            println!("{host}  —  {} ({conf}%)", os.label());
+            for line in &os.evidence {
+                println!("    {line}");
+            }
+        } else {
+            println!("{:<24}  {:<28}  {:>3}%  {}", host, os.label(), conf, os.sources.join("+"));
+        }
+    }
+    if shown == 0 {
+        println!("no OS signals recorded (run a scan, or `ssh-inventory` for a credentialed guess)");
     }
     Ok(())
 }
@@ -1796,6 +1849,19 @@ fn run_ssh_inventory(args: SshInventoryArgs) -> Result<(), Box<dyn std::error::E
         store.record_package(scan_id, asset_id, &p.name, &p.version)?;
     }
     println!("  recorded {} package(s) against asset {asset_id} (scan {scan_id})", inv.packages.len());
+
+    // Record the credentialed OS as the authoritative signal for reconciliation
+    // (F-040): the host's own /etc/os-release outranks any passive fingerprint.
+    if let Some(os) = &inv.os {
+        let signal = pontus_core::osrecon::OsSignal {
+            source: pontus_core::osrecon::OsSource::Credentialed,
+            family: pontus_core::osrecon::os_family(os),
+            detail: Some(os.clone()),
+            confidence: 0.98,
+            evidence: format!("/etc/os-release: {os}"),
+        };
+        store.record_os_signal(asset_id, &signal)?;
+    }
 
     // Credentialed CVE matching (F-022 + F-015): assess installed package versions
     // against NVD — far more accurate than network-banner detection. Bounded to a
