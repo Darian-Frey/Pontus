@@ -82,6 +82,10 @@ QJsonArray PontusClient::findings(long long scanId) {
     return handle_ ? parseAndFree(pontus_findings_json(handle_, scanId)) : QJsonArray{};
 }
 
+QJsonArray PontusClient::certificates() {
+    return handle_ ? parseAndFree(pontus_certificates_json(handle_)) : QJsonArray{};
+}
+
 QString PontusClient::exportScan(long long scanId, const QString& format) {
     if (!handle_) {
         return {};

@@ -343,6 +343,27 @@ pub struct AssetSummary {
     pub up: bool,
 }
 
+/// One TLS certificate in the estate-wide inventory (F-042): the latest
+/// observation's cert on an asset's port, with a posture grade, for the
+/// expiry-sorted certificate dashboard.
+#[derive(Debug, Clone, Serialize)]
+pub struct CertRecord {
+    pub asset_id: i64,
+    pub identity: String,
+    pub ip: Option<String>,
+    pub port: u16,
+    pub subject: Option<String>,
+    /// Certificate expiry as a Unix timestamp, if captured (a TLS 1.3-only server
+    /// encrypts its cert, so this can be absent).
+    pub not_after: Option<i64>,
+    pub self_signed: bool,
+    pub protocols: Vec<String>,
+    pub weak_ciphers: Vec<String>,
+    pub findings: Vec<String>,
+    /// SSL-Labs-style posture grade (A–F).
+    pub grade: String,
+}
+
 /// A service and how many assets currently expose it (F-031 dashboard).
 #[derive(Debug, Clone, Serialize)]
 pub struct ServiceExposure {
@@ -875,6 +896,56 @@ impl Store {
         };
 
         Ok(Overview { total_assets, up, down: total_assets - up, new_since_baseline, top_services, drift })
+    }
+
+    /// The estate-wide TLS certificate inventory (F-042): every certificate seen on
+    /// an asset's latest observation (from `scan --inspect`, F-016), sorted by
+    /// expiry (soonest first; unknown expiry last), each with a posture grade.
+    pub fn certificates(&self) -> Result<Vec<CertRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.identity_value, a.last_ip,
+                    (SELECT o.state FROM observations o WHERE o.asset_id = a.id
+                     ORDER BY o.observed_at DESC, o.id DESC LIMIT 1)
+             FROM assets a",
+        )?;
+        let rows: Vec<(i64, String, Option<String>, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut certs = Vec::new();
+        for (id, identity, ip, state_json) in rows {
+            let Some(state) = state_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<crate::ObservationState>(s).ok())
+            else {
+                continue;
+            };
+            for p in &state.open_ports {
+                if let Some(tls) = &p.tls {
+                    certs.push(CertRecord {
+                        asset_id: id,
+                        identity: identity.clone(),
+                        ip: ip.clone(),
+                        port: p.port,
+                        subject: tls.cert_subject.clone(),
+                        not_after: tls.cert_not_after,
+                        self_signed: tls.self_signed,
+                        protocols: tls.protocols.clone(),
+                        weak_ciphers: tls.weak_ciphers.clone(),
+                        findings: tls.findings.clone(),
+                        grade: tls.grade(),
+                    });
+                }
+            }
+        }
+        // Soonest expiry first; certs with no captured expiry sort last.
+        certs.sort_by(|a, b| match (a.not_after, b.not_after) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        Ok(certs)
     }
 
     /// Hosts ranked by the C-002 exploitation-weighted risk model (F-015).

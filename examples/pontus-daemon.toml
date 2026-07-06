@@ -83,3 +83,14 @@ channels = ["log", "slack"]
 
 # Conditions: port_opened, port_closed, host_new, host_vanished, host_changed,
 # address_moved. `port`/`proto` filter the two port_* conditions (omit = any).
+
+# --- Certificate expiry monitoring (F-042) ---
+#
+# After each scan, every TLS certificate captured by an `inspect = true` job is
+# checked against `within`. A certificate expiring inside that window raises an
+# alert. Like drift alerts it fires only when a certificate *newly* crosses the
+# threshold (or on the first scan), so a still-expiring cert is not re-announced
+# every run. Requires a job with `inspect = true` to capture certificates.
+[cert_expiry]
+within = "30d"
+channels = ["log", "slack"]

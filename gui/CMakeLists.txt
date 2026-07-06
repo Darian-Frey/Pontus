@@ -35,6 +35,7 @@ add_executable(pontus-gui
     src/netconfigdialog.cpp
     src/riskdialog.cpp
     src/findingsdialog.cpp
+    src/certsdialog.cpp
     src/registrydialog.cpp
     src/overviewdialog.cpp
     src/timelinedialog.cpp

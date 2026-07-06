@@ -33,9 +33,27 @@ pub struct Config {
     /// Alert rules evaluated against drift after each scheduled scan (F-019).
     #[serde(rename = "alert", default)]
     pub alerts: Vec<AlertRule>,
+    /// Certificate-expiry monitoring evaluated after each scan (F-042). Optional;
+    /// present only when a `[cert_expiry]` table is configured.
+    #[serde(default)]
+    pub cert_expiry: Option<CertExpiry>,
     /// Delivery channel configuration (URLs for webhook/Slack/Discord).
     #[serde(default)]
     pub channels: Channels,
+}
+
+/// Certificate-expiry monitoring (F-042). After each scheduled scan the daemon
+/// checks every captured TLS certificate; one whose expiry falls within `within`
+/// raises an alert. Like drift alerts it fires only when a certificate *newly*
+/// crosses the threshold (or on the first scan of a range), never re-flooding a
+/// still-expiring certificate every run.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CertExpiry {
+    /// Window before expiry that triggers an alert (`30d`, `2w`→use days, `168h`).
+    pub within: String,
+    /// Channels to deliver expiry alerts to (names from [`KNOWN_CHANNELS`]).
+    pub channels: Vec<String>,
 }
 
 /// An alert rule as written in the config. `on` deserialises straight to the
@@ -213,26 +231,20 @@ impl Config {
                 return Err(ConfigError::Invalid(format!("alert {:?} lists no channels", a.name)));
             }
             for ch in &a.channels {
-                if !KNOWN_CHANNELS.contains(&ch.as_str()) {
-                    return Err(ConfigError::Invalid(format!(
-                        "alert {:?}: unknown channel {ch:?} (known: {})",
-                        a.name,
-                        KNOWN_CHANNELS.join(", ")
-                    )));
-                }
-                let configured = match ch.as_str() {
-                    "webhook" => self.channels.webhook.is_some(),
-                    "slack" => self.channels.slack.is_some(),
-                    "discord" => self.channels.discord.is_some(),
-                    "email" => self.channels.email.is_some(),
-                    _ => true, // log/desktop need no config
-                };
-                if !configured {
-                    return Err(ConfigError::Invalid(format!(
-                        "alert {:?}: channel {ch:?} has no [channels.{ch}] configuration",
-                        a.name
-                    )));
-                }
+                self.check_channel(&format!("alert {:?}", a.name), ch)?;
+            }
+        }
+
+        // Certificate-expiry monitoring (F-042): its window must parse and its
+        // channels must be known and configured, exactly as alert channels are.
+        if let Some(ce) = &self.cert_expiry {
+            parse_duration(&ce.within)
+                .map_err(|e| ConfigError::Invalid(format!("[cert_expiry] within: {e}")))?;
+            if ce.channels.is_empty() {
+                return Err(ConfigError::Invalid("[cert_expiry] lists no channels".into()));
+            }
+            for ch in &ce.channels {
+                self.check_channel("[cert_expiry]", ch)?;
             }
         }
 
@@ -247,6 +259,30 @@ impl Config {
                     email.tls
                 )));
             }
+        }
+        Ok(())
+    }
+
+    /// Reject a channel name that is unknown or references an unconfigured
+    /// `[channels.*]` table. `context` labels the referrer in the error.
+    fn check_channel(&self, context: &str, ch: &str) -> Result<(), ConfigError> {
+        if !KNOWN_CHANNELS.contains(&ch) {
+            return Err(ConfigError::Invalid(format!(
+                "{context}: unknown channel {ch:?} (known: {})",
+                KNOWN_CHANNELS.join(", ")
+            )));
+        }
+        let configured = match ch {
+            "webhook" => self.channels.webhook.is_some(),
+            "slack" => self.channels.slack.is_some(),
+            "discord" => self.channels.discord.is_some(),
+            "email" => self.channels.email.is_some(),
+            _ => true, // log/desktop need no config
+        };
+        if !configured {
+            return Err(ConfigError::Invalid(format!(
+                "{context}: channel {ch:?} has no [channels.{ch}] configuration"
+            )));
         }
         Ok(())
     }
@@ -381,6 +417,7 @@ mod tests {
             run_at_start: true,
             jobs,
             alerts: vec![],
+            cert_expiry: None,
             channels: Channels::default(),
         };
 
@@ -406,6 +443,54 @@ channels = ["slack"]
         // slack channel referenced but no [channels.slack] url configured.
         let cfg: Config = toml::from_str(text).unwrap();
         assert!(cfg.validate().is_err(), "slack channel has no url");
+    }
+
+    #[test]
+    fn cert_expiry_parses_and_validates() {
+        let text = r#"
+[[job]]
+name = "j"
+targets = "10.0.0.0/24"
+interval = "1h"
+
+[cert_expiry]
+within = "30d"
+channels = ["log"]
+"#;
+        let cfg: Config = toml::from_str(text).unwrap();
+        cfg.validate().unwrap();
+        let ce = cfg.cert_expiry.as_ref().unwrap();
+        assert_eq!(ce.within, "30d");
+        assert_eq!(parse_duration(&ce.within).unwrap(), Duration::from_secs(2_592_000));
+    }
+
+    #[test]
+    fn cert_expiry_rejects_bad_window_and_unconfigured_channel() {
+        let bad_window = r#"
+[[job]]
+name = "j"
+targets = "10.0.0.0/24"
+interval = "1h"
+
+[cert_expiry]
+within = "soon"
+channels = ["log"]
+"#;
+        let cfg: Config = toml::from_str(bad_window).unwrap();
+        assert!(cfg.validate().is_err(), "unparseable within");
+
+        let bad_channel = r#"
+[[job]]
+name = "j"
+targets = "10.0.0.0/24"
+interval = "1h"
+
+[cert_expiry]
+within = "30d"
+channels = ["slack"]
+"#;
+        let cfg: Config = toml::from_str(bad_channel).unwrap();
+        assert!(cfg.validate().is_err(), "slack referenced but not configured");
     }
 
     #[test]

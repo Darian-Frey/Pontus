@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "certsdialog.h"
 #include "commandpalette.h"
 #include "diffdialog.h"
 #include "findingsdialog.h"
@@ -314,6 +315,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     QAction* findingsAct = viewMenu->addAction(QStringLiteral("Plugin &findings…"));
     findingsAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+F")));
     connect(findingsAct, &QAction::triggered, this, &MainWindow::onFindings);
+    QAction* certsAct = viewMenu->addAction(QStringLiteral("&Certificates…"));
+    connect(certsAct, &QAction::triggered, this, &MainWindow::onCerts);
     QAction* netCfgAct = viewMenu->addAction(QStringLiteral("&Local network config…"));
     netCfgAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
     connect(netCfgAct, &QAction::triggered, this, &MainWindow::onNetConfig);
@@ -704,6 +707,7 @@ void MainWindow::onCommandPalette() {
     add(QStringLiteral("Topology…"), QStringLiteral("view"), [this] { onTopology(); });
     add(QStringLiteral("Risk / vulnerabilities…"), QStringLiteral("view"), [this] { onRisk(); });
     add(QStringLiteral("Plugin findings…"), QStringLiteral("view"), [this] { onFindings(); });
+    add(QStringLiteral("Certificates…"), QStringLiteral("view"), [this] { onCerts(); });
     add(QStringLiteral("Local network config…"), QStringLiteral("view"), [this] { onNetConfig(); });
     add(QStringLiteral("Plugin registry…"), QStringLiteral("view"), [this] { onRegistry(); });
 
@@ -748,6 +752,15 @@ void MainWindow::onFindings() {
         return;
     }
     FindingsDialog dialog(&client_, this);
+    dialog.exec();
+}
+
+void MainWindow::onCerts() {
+    if (!client_.isOpen()) {
+        statusBar()->showMessage(QStringLiteral("Open a database first."));
+        return;
+    }
+    CertsDialog dialog(&client_, this);
     dialog.exec();
 }
 

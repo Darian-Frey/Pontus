@@ -44,6 +44,7 @@ private slots:
     void onOverview();
     void onTimeline();
     void onFindings();
+    void onCerts();
     void onExport();
     void onRegistry();
     void onNetConfig();

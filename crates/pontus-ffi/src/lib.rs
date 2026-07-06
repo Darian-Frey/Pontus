@@ -294,6 +294,18 @@ pub unsafe extern "C" fn pontus_asset_risk_timeline_json(
     with_handle(handle, |h| serde_json::to_string(&h.store.asset_risk_timeline(asset_id).ok()?).ok())
 }
 
+/// JSON array of the estate-wide TLS certificate inventory (F-042), soonest expiry
+/// first: `[{"asset_id":…,"identity":…,"ip":…,"port":…,"subject":…,"not_after":…,
+/// "self_signed":…,"protocols":[…],"weak_ciphers":[…],"findings":[…],"grade":…}, …]`.
+/// Caller frees.
+///
+/// # Safety
+/// `handle` must be a valid handle from [`pontus_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_certificates_json(handle: *mut PontusHandle) -> *mut c_char {
+    with_handle(handle, |h| serde_json::to_string(&h.store.certificates().ok()?).ok())
+}
+
 /// JSON of the overview-dashboard summary (F-031): `{"total_assets":…,"up":…,
 /// "down":…,"new_since_baseline":…|null,"top_services":[{"service":…,"hosts":…},…],
 /// "drift":{"from_scan":…,"to_scan":…,"hosts_new":…,…}|null}`. Caller frees.
@@ -430,12 +442,27 @@ mod tests {
         };
         let open_ssh = ObservationState {
             up: true,
-            open_ports: vec![pontus_core::PortObservation {
-                port: 22,
-                proto: "tcp".to_string(),
-                service: Some("ssh".to_string()),
-                ..Default::default()
-            }],
+            open_ports: vec![
+                pontus_core::PortObservation {
+                    port: 22,
+                    proto: "tcp".to_string(),
+                    service: Some("ssh".to_string()),
+                    ..Default::default()
+                },
+                // A TLS port with a captured certificate for the F-042 inventory.
+                pontus_core::PortObservation {
+                    port: 443,
+                    proto: "tcp".to_string(),
+                    service: Some("https".to_string()),
+                    tls: Some(pontus_core::TlsObservation {
+                        protocols: vec!["TLS 1.2".to_string(), "TLS 1.3".to_string()],
+                        cert_subject: Some("CN=192.168.1.5".to_string()),
+                        cert_not_after: Some(1_800_000_000),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         };
         let s1 = store.begin_scan("192.168.1.0/24", "192.168.1.0/24", None).unwrap();
@@ -542,6 +569,11 @@ mod tests {
 
         let scans = read_and_free(unsafe { pontus_scans_json(handle, 10) });
         assert!(scans.contains("192.168.1.0/24"));
+
+        // Certificate inventory over the ABI (F-042): the seeded TLS cert on 443.
+        let certs = read_and_free(unsafe { pontus_certificates_json(handle) });
+        assert!(certs.contains("\"port\":443") && certs.contains("CN=192.168.1.5")
+                && certs.contains("\"grade\":\"A\""), "certificate inventory: {certs}");
 
         // Overview summary over the ABI (F-031): one asset, up, exposing tcp/22 ssh.
         let overview = read_and_free(unsafe { pontus_overview_json(handle) });

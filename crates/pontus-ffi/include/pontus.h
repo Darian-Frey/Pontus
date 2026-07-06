@@ -82,6 +82,11 @@ char *pontus_local_config_json(void);
  * port count and up/down. Caller frees. */
 char *pontus_asset_risk_timeline_json(PontusHandle *handle, long long asset_id);
 
+/* JSON array of the estate-wide TLS certificate inventory (F-042), soonest expiry
+ * first — one entry per certificate with subject/expiry/grade/findings. Caller
+ * frees. */
+char *pontus_certificates_json(PontusHandle *handle);
+
 /* JSON of the overview-dashboard summary (F-031): total/up/down asset counts,
  * new-since-baseline, most-exposed services and recent drift. Caller frees. */
 char *pontus_overview_json(PontusHandle *handle);
