@@ -181,6 +181,20 @@ pure-Rust prober (no OpenSSL) reporting protocols SSLv3–TLS 1.3, weak-cipher
 acceptance, and certificate issues (expiry, self-signed, weak key/signature,
 hostname mismatch). `http` fingerprints servers/frameworks/CMSes/JS/CDNs.
 
+**Trace the path — `traceroute`**
+
+```bash
+pontus-cli traceroute example.com                 # hops with RTTs + AS-path
+pontus-cli traceroute 2001:4860:4860::8888        # IPv6 (auto for a v6 literal)
+pontus-cli traceroute 1.1.1.1 --no-enrich          # skip the per-hop AS lookup
+```
+
+Traces the network path to a host (IP, hostname or URL), printing each hop's
+**round-trip times** and — for hops that answered from a public IP — the
+**ASN/owner** they belong to, so you can see the AS-path your traffic crosses. It
+shells out to your own `traceroute` (`--ipv6` for IPv6) and is scope-enforced on
+the resolved target (defaults to the target).
+
 ### 3.5 Enrichment — `enrich`
 
 ```bash

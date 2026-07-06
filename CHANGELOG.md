@@ -17,6 +17,8 @@ are complete and Phase 3 (Intelligence) is in progress; everything below is on
 
 #### Phase 6 — network hygiene toolkit
 
+- Standalone traceroute & AS-path (F-039): `pontus-cli traceroute <target>` traces the network path to a host with per-hop **RTTs**, supports **IPv6** (`--ipv6`, auto for a v6 literal), and annotates each hop that answered from a public IP with its **ASN/owner** (via F-027 enrichment) — showing the AS-path the traffic crosses. It shells out to the user's own `traceroute` (D-006 — handling v4/v6/RTTs without raw-socket privilege, distinct from the raw-ICMP scan-time topology of F-009), accepts an IP/hostname/URL, and is scope-enforced on the resolved target (defaults to the target). `--no-enrich` skips the AS lookup.
+
 - Targeted deep scan (F-038): `pontus-cli deepscan <target>` runs the full battery against a single host in one pass — all TCP (`-`) + a curated common-UDP set, native service/version + OS detection, TLS/web deep inspection (`--inspect`), vulnerability assessment (`--assess-vulns`), traceroute, plugins, and public-IP enrichment (F-027) — recorded as ordinary observations. It's a curated composition over the existing scan engine (a `ScanArgs::deep` preset over `run_scan`), not a new one; scope defaults to the target and stays enforced (F-007). In the GUI, **Scan ▸ Deep scan…** opens the New-scan dialog in deep mode (a "Deep scan" checkbox that greys the granular fields and shells out to `deepscan` with live output). OS fingerprint and traceroute populate only with `CAP_NET_RAW`.
 
 #### Phase 5 — GUI interface tier

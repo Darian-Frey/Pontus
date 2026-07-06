@@ -178,6 +178,28 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Trace the network path to a host with per-hop RTTs and AS-path (F-039).
+    /// Shells out to your `traceroute` (D-006, `-6` for IPv6) and annotates each
+    /// public hop with its ASN/owner via enrichment (F-027). Scope-enforced.
+    Traceroute {
+        /// Target host — IP, hostname, or URL.
+        target: String,
+        /// Authorised scope (repeatable). Defaults to the target if omitted (F-007).
+        #[arg(long = "scope", value_name = "CIDR|IP")]
+        scope: Vec<String>,
+        /// Trace over IPv6 (auto-enabled for an IPv6 literal target).
+        #[arg(long)]
+        ipv6: bool,
+        /// Maximum number of hops.
+        #[arg(long, default_value_t = 30)]
+        max_hops: u8,
+        /// Per-hop wait, seconds.
+        #[arg(long, default_value_t = 3)]
+        wait_s: u64,
+        /// Skip per-hop ASN/owner enrichment.
+        #[arg(long)]
+        no_enrich: bool,
+    },
     /// Inspect a host's TLS/SSL: protocols, cipher suites and certificate (F-016).
     Tls(TlsArgs),
     /// Identify the web technology stack of an HTTP(S) endpoint (F-017).
@@ -472,6 +494,9 @@ async fn main() -> ExitCode {
         }
         Command::Export { db, scan, format, output } => run_export(&db, scan, format, output),
         Command::Diff { db, from, to, all } => run_diff(&db, from, to, all),
+        Command::Traceroute { target, scope, ipv6, max_hops, wait_s, no_enrich } => {
+            run_traceroute(&target, scope, ipv6, max_hops, wait_s, no_enrich)
+        }
         Command::Tls(args) => run_tls(args),
         Command::Http(args) => run_http(args),
         Command::SshInventory(args) => run_ssh_inventory(args),
@@ -1443,6 +1468,81 @@ fn default_cache_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(".pontus-cache")
 }
 
+/// Extract the bare host from an IP / hostname / URL (strips scheme, path, userinfo
+/// and `:port`; unwraps a bracketed IPv6 literal).
+fn target_host(t: &str) -> String {
+    let t = t.trim();
+    let t = t.split_once("://").map(|(_, r)| r).unwrap_or(t);
+    let t = t.split(['/', '?', '#']).next().unwrap_or(t);
+    let t = t.rsplit('@').next().unwrap_or(t);
+    if let Some(inner) = t.strip_prefix('[') {
+        return inner.split(']').next().unwrap_or(inner).to_string(); // [v6]:port
+    }
+    // host:port — only a single colon is a port (a bare IPv6 literal has several).
+    if t.matches(':').count() == 1 {
+        if let Some((h, _)) = t.split_once(':') {
+            return h.to_string();
+        }
+    }
+    t.to_string()
+}
+
+/// F-039: trace the path to a host, print per-hop RTTs and AS-path.
+fn run_traceroute(
+    target: &str,
+    scope_specs: Vec<String>,
+    ipv6: bool,
+    max_hops: u8,
+    wait_s: u64,
+    no_enrich: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::net::{Ipv6Addr, ToSocketAddrs};
+
+    let host = target_host(target);
+    let ipv6 = ipv6 || host.parse::<Ipv6Addr>().is_ok();
+
+    // Resolve to an address of the right family for the scope check (F-007).
+    let resolved = (host.as_str(), 0u16)
+        .to_socket_addrs()?
+        .map(|s| s.ip())
+        .find(|ip| ip.is_ipv6() == ipv6)
+        .ok_or("could not resolve target")?;
+    let scope_specs = if scope_specs.is_empty() { vec![resolved.to_string()] } else { scope_specs };
+    Scope::parse(&scope_specs)?.ensure(resolved)?;
+
+    println!("traceroute to {host} ({resolved}), max {max_hops} hops:");
+    let mut hops = pontus_core::asroute::run(&host, ipv6, max_hops, wait_s)?;
+    if !no_enrich {
+        pontus_core::asroute::enrich(&mut hops, Duration::from_secs(3));
+    }
+    for h in &hops {
+        print_hop(h);
+    }
+    Ok(())
+}
+
+/// One traceroute hop line: `ttl  host (ip)  rtts   [AS… owner, CC]`.
+fn print_hop(h: &pontus_core::asroute::TraceHop) {
+    let body = match h.ip {
+        None => "* (no reply)".to_string(),
+        Some(ip) => {
+            let ip_s = ip.to_string();
+            let name = h.host.as_deref().filter(|s| *s != ip_s).map(|s| format!("{s} ")).unwrap_or_default();
+            let rtts = h.rtts_ms.iter().map(|r| format!("{r:.2} ms")).collect::<Vec<_>>().join("  ");
+            let asn = match (h.asn, &h.asn_name) {
+                (Some(n), Some(nm)) => {
+                    let cc = h.country.as_ref().map(|c| format!(", {c}")).unwrap_or_default();
+                    format!("   [AS{n} {nm}{cc}]")
+                }
+                (Some(n), None) => format!("   [AS{n}]"),
+                _ => String::new(),
+            };
+            format!("{name}({ip})  {rtts}{asn}")
+        }
+    };
+    println!("{:>3}  {body}", h.ttl);
+}
+
 fn run_tls(args: TlsArgs) -> Result<(), Box<dyn std::error::Error>> {
     use std::net::ToSocketAddrs;
 
@@ -2063,6 +2163,17 @@ mod tests {
     #[test]
     fn parses_single_ports_sorted_and_deduped() {
         assert_eq!(parse_ports("443,80,80").unwrap(), vec![80, 443]);
+    }
+
+    #[test]
+    fn target_host_extracts_bare_host() {
+        assert_eq!(target_host("example.com"), "example.com");
+        assert_eq!(target_host("https://example.com/path?q=1"), "example.com");
+        assert_eq!(target_host("http://user@example.com:8080/x"), "example.com");
+        assert_eq!(target_host("192.168.1.1"), "192.168.1.1");
+        assert_eq!(target_host("example.com:443"), "example.com");
+        assert_eq!(target_host("[2001:db8::1]:80"), "2001:db8::1");
+        assert_eq!(target_host("2001:db8::1"), "2001:db8::1"); // bare v6 literal, port not stripped
     }
 
     #[test]

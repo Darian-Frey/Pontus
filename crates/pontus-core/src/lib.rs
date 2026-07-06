@@ -7,6 +7,7 @@
 //! them (D-007).
 
 pub mod alert;
+pub mod asroute;
 pub mod cred;
 pub mod detect;
 pub mod diff;
