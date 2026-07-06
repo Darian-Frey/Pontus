@@ -42,8 +42,9 @@ async fn main() -> ExitCode {
     };
 
     logging::info(&format!(
-        "pontus-daemon starting: {} job(s), store {:?}, cli {:?}{}",
+        "pontus-daemon starting: {} job(s), {} monitor(s), store {:?}, cli {:?}{}",
         cfg.jobs.len(),
+        cfg.monitors.len(),
         cfg.db,
         cfg.cli,
         if cli.once { " (run-once)" } else { "" }
@@ -52,6 +53,11 @@ async fn main() -> ExitCode {
         logging::info(&format!(
             "  job {:?}: {} every {}",
             job.name, job.targets, job.interval
+        ));
+    }
+    for m in &cfg.monitors {
+        logging::info(&format!(
+            "  monitor {:?}: {} every {}", m.name, m.targets, m.interval
         ));
     }
     let rules = Arc::new(cfg.rules());
@@ -70,6 +76,15 @@ async fn main() -> ExitCode {
         let once = cli.once;
         handles.push(tokio::spawn(async move {
             scheduler::run_job(cfg, rules, job, lock, once).await;
+        }));
+    }
+    // Availability monitors run on their own fast cadence, sharing the writer lock.
+    for monitor in cfg.monitors.clone() {
+        let cfg = Arc::clone(&cfg);
+        let lock = Arc::clone(&scan_lock);
+        let once = cli.once;
+        handles.push(tokio::spawn(async move {
+            scheduler::run_monitor(cfg, monitor, lock, once).await;
         }));
     }
 

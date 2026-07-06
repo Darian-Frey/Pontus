@@ -192,6 +192,10 @@ QJsonObject PontusClient::reconciledOs(long long assetId) {
     return obj;
 }
 
+QJsonArray PontusClient::availability(long long window) {
+    return handle_ ? parseAndFree(pontus_availability_json(handle_, window)) : QJsonArray{};
+}
+
 bool PontusClient::setAnnotation(long long assetId, const QString& tags, const QString& note,
                                  const QString& owner) {
     if (!handle_) {

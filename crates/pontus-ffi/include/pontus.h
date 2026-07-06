@@ -92,6 +92,11 @@ char *pontus_certificates_json(PontusHandle *handle);
  * has no OS signals. Caller frees. */
 char *pontus_reconciled_os_json(PontusHandle *handle, long long asset_id);
 
+/* JSON array of the estate availability summary (F-044): per monitored asset, its
+ * latest status and uptime/RTT statistics over the recent `window` samples,
+ * worst-uptime first. Caller frees. */
+char *pontus_availability_json(PontusHandle *handle, long long window);
+
 /* JSON of the overview-dashboard summary (F-031): total/up/down asset counts,
  * new-since-baseline, most-exposed services and recent drift. Caller frees. */
 char *pontus_overview_json(PontusHandle *handle);

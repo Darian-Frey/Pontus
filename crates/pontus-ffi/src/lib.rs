@@ -306,6 +306,21 @@ pub unsafe extern "C" fn pontus_certificates_json(handle: *mut PontusHandle) -> 
     with_handle(handle, |h| serde_json::to_string(&h.store.certificates().ok()?).ok())
 }
 
+/// JSON array of the estate availability summary (F-044): one entry per monitored
+/// asset — `[{"asset_id":…,"identity":…,"ip":…,"up":…,"last_checked":…,"samples":…,
+/// "uptime":…,"rtt_min":…,"rtt_mean":…,"rtt_max":…}, …]`, worst-uptime first.
+/// `window` bounds how many recent samples per asset feed the stats. Caller frees.
+///
+/// # Safety
+/// `handle` must be a valid handle from [`pontus_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_availability_json(
+    handle: *mut PontusHandle,
+    window: i64,
+) -> *mut c_char {
+    with_handle(handle, |h| serde_json::to_string(&h.store.availability_summary(window).ok()?).ok())
+}
+
 /// JSON of an asset's reconciled OS (F-040): every collected OS signal merged into
 /// one best guess — `{"family":…,"detail":…|null,"confidence":…,"evidence":[…],
 /// "sources":[…]}` — or `null` if the asset has no OS signals. Caller frees.
@@ -534,6 +549,10 @@ mod tests {
                 evidence: "/etc/os-release: Ubuntu 22.04.4 LTS".to_string(),
             })
             .unwrap();
+        // A couple of availability samples for the F-044 monitoring view.
+        let sig = IdentitySignals { ip: Some("192.168.1.5".parse().unwrap()), ..Default::default() };
+        store.record_availability(&sig, &pontus_core::Sample { up: true, rtt_ms: Some(1.5) }).unwrap();
+        store.record_availability(&sig, &pontus_core::Sample { up: true, rtt_ms: Some(2.5) }).unwrap();
     }
 
     fn read_and_free(ptr: *mut c_char) -> String {
@@ -615,6 +634,11 @@ mod tests {
                 && os.contains("os-release"), "reconciled OS: {os}");
         assert_eq!(read_and_free(unsafe { pontus_reconciled_os_json(handle, 2) }), "null",
                    "an asset with no OS signals reconciles to null");
+
+        // Availability summary over the ABI (F-044): the asset is up at 100% uptime.
+        let avail = read_and_free(unsafe { pontus_availability_json(handle, 100) });
+        assert!(avail.contains("\"up\":true") && avail.contains("\"uptime\":1.0")
+                && avail.contains("192.168.1.5"), "availability summary: {avail}");
 
         // Overview summary over the ABI (F-031): one asset, up, exposing tcp/22 ssh.
         let overview = read_and_free(unsafe { pontus_overview_json(handle) });

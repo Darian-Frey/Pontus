@@ -97,6 +97,60 @@ pub async fn sweep_v6(targets: &[Ipv6Addr], wait: Duration) -> Result<Vec<Discov
     Ok(alive)
 }
 
+/// Send a single ICMP echo to `ip` and measure the round-trip time, or `None` if
+/// no matching reply arrives within `timeout`. The RTT primitive behind
+/// availability monitoring (F-044). Like the sweeps it needs `CAP_NET_RAW`; a
+/// privilege failure surfaces as [`DiscoveryError::Privilege`] so the caller can
+/// fall back to an unprivileged probe.
+pub async fn echo_rtt(ip: IpAddr, timeout: Duration) -> Result<Option<Duration>, DiscoveryError> {
+    match ip {
+        IpAddr::V4(v4) => echo_rtt_v4(v4, timeout).await,
+        IpAddr::V6(v6) => echo_rtt_v6(v6, timeout).await,
+    }
+}
+
+async fn echo_rtt_v4(ip: Ipv4Addr, timeout: Duration) -> Result<Option<Duration>, DiscoveryError> {
+    let socket = raw_socket(Domain::IPV4, Protocol::ICMPV4)?;
+    let afd = AsyncFd::new(socket)?;
+    let pkt = packet::build_echo_request_v4(ICMP_ID, 1, PAYLOAD);
+    let started = Instant::now();
+    send_to(&afd, &pkt, SocketAddr::new(IpAddr::V4(ip), 0)).await?;
+
+    let deadline = started + timeout;
+    let mut buf = [MaybeUninit::<u8>::uninit(); 1500];
+    while Instant::now() < deadline {
+        let Some(data) = recv(&afd, &mut buf, deadline).await? else { break };
+        if let Some((src, reply)) = packet::parse_icmp_reply_v4(data) {
+            if reply.identifier == ICMP_ID && src == ip {
+                return Ok(Some(started.elapsed()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+async fn echo_rtt_v6(ip: Ipv6Addr, timeout: Duration) -> Result<Option<Duration>, DiscoveryError> {
+    let socket = raw_socket(Domain::IPV6, Protocol::ICMPV6)?;
+    set_icmpv6_checksum_offload(&socket)?;
+    let afd = AsyncFd::new(socket)?;
+    let pkt = packet::build_echo_request_v6(ICMP_ID, 1, PAYLOAD);
+    let started = Instant::now();
+    send_to(&afd, &pkt, SocketAddr::new(IpAddr::V6(ip), 0)).await?;
+
+    let deadline = started + timeout;
+    let mut buf = [MaybeUninit::<u8>::uninit(); 1500];
+    while Instant::now() < deadline {
+        // On IPv6 the kernel strips the IP header; the source comes from recvfrom.
+        let Some((data, from)) = recv_from(&afd, &mut buf, deadline).await? else { break };
+        if let Some(reply) = packet::parse_echo_reply_v6(data) {
+            if reply.identifier == ICMP_ID && from.as_socket_ipv6().is_some_and(|sa| *sa.ip() == ip) {
+                return Ok(Some(started.elapsed()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 // ---- socket plumbing ------------------------------------------------------
 
 /// Set `IPV6_CHECKSUM` so the kernel fills the ICMPv6 checksum at offset 2.

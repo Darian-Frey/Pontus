@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "availabilitydialog.h"
 #include "certsdialog.h"
 #include "commandpalette.h"
 #include "diffdialog.h"
@@ -317,6 +318,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(findingsAct, &QAction::triggered, this, &MainWindow::onFindings);
     QAction* certsAct = viewMenu->addAction(QStringLiteral("&Certificates…"));
     connect(certsAct, &QAction::triggered, this, &MainWindow::onCerts);
+    QAction* availAct = viewMenu->addAction(QStringLiteral("&Availability & latency…"));
+    connect(availAct, &QAction::triggered, this, &MainWindow::onAvailability);
     QAction* netCfgAct = viewMenu->addAction(QStringLiteral("&Local network config…"));
     netCfgAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
     connect(netCfgAct, &QAction::triggered, this, &MainWindow::onNetConfig);
@@ -714,6 +717,7 @@ void MainWindow::onCommandPalette() {
     add(QStringLiteral("Risk / vulnerabilities…"), QStringLiteral("view"), [this] { onRisk(); });
     add(QStringLiteral("Plugin findings…"), QStringLiteral("view"), [this] { onFindings(); });
     add(QStringLiteral("Certificates…"), QStringLiteral("view"), [this] { onCerts(); });
+    add(QStringLiteral("Availability & latency…"), QStringLiteral("view"), [this] { onAvailability(); });
     add(QStringLiteral("Local network config…"), QStringLiteral("view"), [this] { onNetConfig(); });
     add(QStringLiteral("Plugin registry…"), QStringLiteral("view"), [this] { onRegistry(); });
 
@@ -767,6 +771,15 @@ void MainWindow::onCerts() {
         return;
     }
     CertsDialog dialog(&client_, this);
+    dialog.exec();
+}
+
+void MainWindow::onAvailability() {
+    if (!client_.isOpen()) {
+        statusBar()->showMessage(QStringLiteral("Open a database first."));
+        return;
+    }
+    AvailabilityDialog dialog(&client_, this);
     dialog.exec();
 }
 

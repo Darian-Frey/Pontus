@@ -121,6 +121,34 @@ enum Command {
         #[arg(long)]
         evidence: bool,
     },
+    /// Probe hosts for reachability and RTT, recording an availability sample per
+    /// host (F-044). Lightweight — no ports, no observation. Scope-enforced (F-007).
+    Monitor {
+        /// Target host or CIDR to probe.
+        targets: String,
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+        /// Scope specs; defaults to the targets.
+        #[arg(long)]
+        scope: Vec<String>,
+        /// Probes per host per run; the sample is up if any answered, RTT the best.
+        #[arg(long, default_value_t = 1)]
+        count: u32,
+        /// Per-probe timeout in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        wait_ms: u64,
+        #[arg(long)]
+        operator: Option<String>,
+    },
+    /// Show each monitored asset's availability: latest status, uptime and RTT
+    /// statistics over the recent window (F-044).
+    Availability {
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+        /// How many recent samples per asset to summarise.
+        #[arg(long, default_value_t = 100)]
+        window: i64,
+    },
     /// List installed packages gathered by a credentialed scan (F-022).
     Packages {
         #[arg(long, default_value = "pontus.db")]
@@ -522,6 +550,10 @@ async fn main() -> ExitCode {
         Command::Overview { db } => print_overview(&db),
         Command::Certs { db, expiring } => list_certs(&db, expiring),
         Command::Os { db, evidence } => list_os(&db, evidence),
+        Command::Monitor { targets, db, scope, count, wait_ms, operator } => {
+            run_monitor(&targets, &db, scope, count, wait_ms, operator).await
+        }
+        Command::Availability { db, window } => list_availability(&db, window),
         Command::Annotate { asset, db, tags, note, owner, clear } => {
             annotate(&db, asset, tags, note, owner, clear)
         }
@@ -1118,6 +1150,87 @@ fn list_os(db: &str, evidence: bool) -> Result<(), Box<dyn std::error::Error>> {
     }
     if shown == 0 {
         println!("no OS signals recorded (run a scan, or `ssh-inventory` for a credentialed guess)");
+    }
+    Ok(())
+}
+
+/// Probe each in-scope target for reachability + RTT and record an availability
+/// sample per host (F-044). Scope-enforced: out-of-scope targets are skipped
+/// before any packet is sent (F-007).
+async fn run_monitor(
+    targets: &str,
+    db: &str,
+    scope_specs: Vec<String>,
+    count: u32,
+    wait_ms: u64,
+    operator: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let specs = if scope_specs.is_empty() { vec![targets.to_string()] } else { scope_specs };
+    let scope = Scope::parse(&specs)?;
+    let range: IpNet = pontus_core::scope::parse_cidr_or_host(targets)?;
+    let timeout = Duration::from_millis(wait_ms);
+    let _ = operator; // reserved for future audit tagging; monitoring writes no scan
+
+    let store = Store::open(db)?;
+    let mut probed = 0u64;
+    let mut refused = 0u64;
+    for host in range.hosts() {
+        if !scope.contains(host) {
+            refused += 1;
+            continue;
+        }
+        // Probe up to `count` times; the sample is up if any answered, RTT the best.
+        let mut best: Option<f64> = None;
+        let mut up = false;
+        for _ in 0..count.max(1) {
+            let s = pontus_core::avail::probe(host, timeout).await;
+            if s.up {
+                up = true;
+                if let Some(rtt) = s.rtt_ms {
+                    best = Some(best.map_or(rtt, |b: f64| b.min(rtt)));
+                }
+            }
+        }
+        let sample = pontus_core::avail::Sample { up, rtt_ms: best };
+        let sig = IdentitySignals { ip: Some(host), ..Default::default() };
+        store.record_availability(&sig, &sample)?;
+        probed += 1;
+        match (up, best) {
+            (true, Some(rtt)) => println!("  up   {host}  {rtt:.1} ms"),
+            (true, None) => println!("  up   {host}  (no RTT)"),
+            (false, _) => println!("  down {host}"),
+        }
+    }
+    println!("monitored {probed} host(s); {refused} out-of-scope target(s) skipped");
+    Ok(())
+}
+
+/// Show each monitored asset's availability: latest status, uptime and RTT
+/// statistics over the recent window (F-044).
+fn list_availability(db: &str, window: i64) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::open(db)?;
+    let rows = store.availability_summary(window)?;
+    if rows.is_empty() {
+        println!("no availability samples (run `pontus-cli monitor <targets>` to collect them)");
+        return Ok(());
+    }
+    println!(
+        "{:<24}  {:<6}  {:>7}  {:>9}  {:>9}  {:>9}  {:>7}",
+        "HOST", "STATUS", "UPTIME", "RTT min", "RTT mean", "RTT max", "SAMPLES"
+    );
+    let fmt = |v: Option<f64>| v.map(|x| format!("{x:.1}")).unwrap_or_else(|| "-".into());
+    for r in rows {
+        let host = r.ip.as_deref().unwrap_or(&r.identity);
+        println!(
+            "{:<24}  {:<6}  {:>6.1}%  {:>9}  {:>9}  {:>9}  {:>7}",
+            host,
+            if r.up { "up" } else { "down" },
+            r.uptime * 100.0,
+            fmt(r.rtt_min),
+            fmt(r.rtt_mean),
+            fmt(r.rtt_max),
+            r.samples,
+        );
     }
     Ok(())
 }

@@ -169,6 +169,21 @@ Vulnerabilities come from `scan --assess-vulns` (network-service detection) or
 "fix-this-first" queue: KEV dominates, then EPSS (exploitation probability), then
 CVSS.
 
+**Availability & latency — `monitor`, `availability`**
+
+```bash
+pontus-cli monitor 192.168.1.0/24 --scope 192.168.1.0/24   # probe once, record samples
+pontus-cli monitor 192.168.1.1 --count 3 --wait-ms 500      # 3 probes, best RTT
+pontus-cli availability                                     # per-host uptime + RTT stats
+```
+
+`monitor` probes each in-scope host for reachability and round-trip time and
+records a lightweight availability sample (no ports, no observation). It uses a
+native ICMP echo when it holds `CAP_NET_RAW`, otherwise an unprivileged
+TCP-connect timing. `availability` summarises the accrued series per host —
+latest status, uptime %, and RTT min/mean/max. For continuous monitoring with
+down/latency alerts, use the daemon's `[[monitor]]` jobs (§5).
+
 **Reconciled OS — `os`**
 
 ```bash
@@ -367,6 +382,8 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   - *Plugin findings…* (Ctrl+F) — a scan's findings, severity-coloured/sortable.
   - *Certificates…* — every captured TLS certificate, soonest expiry first, with a
     posture grade; rows amber under 30 days, red under 14 or expired.
+  - *Availability & latency…* — each monitored host's uptime and RTT (min/mean/max),
+    worst uptime first; down rows red, flapping (<90%) amber.
   - *Local network config…* (Ctrl+L) — this machine's interfaces and listening ports.
   - *Plugin registry…* — browse a signed registry and install plugins (§7.4).
   - *Theme* — **Dark**, **Light**, **System** (follows the OS light/dark
@@ -432,7 +449,24 @@ tls = "starttls"                    # starttls | tls | none
 [cert_expiry]
 within = "30d"                      # alert when a cert expires within this window
 channels = ["log", "slack"]
+
+# --- Availability & latency monitoring (F-044) ---
+# A lightweight probe on its own fast cadence, separate from the scan jobs.
+[[monitor]]
+name = "gateway"
+targets = "192.168.1.1"
+interval = "30s"                    # probe cadence
+scope = ["192.168.1.1"]             # defaults to targets
+count = 3                           # probes per run; sample is up if any answered
+latency_ms = 100.0                  # alert when RTT crosses this (omit = down-only)
+channels = ["log", "slack"]         # omit to record without alerting
 ```
+
+Availability alerts fire **once** on the transition — when a host goes down (was
+up) or its RTT first crosses `latency_ms` — never re-announcing while it stays
+down or slow, scoped to the monitor's own targets. A monitor with no `channels`
+records the time-series silently (view it with `pontus-cli availability` or the
+desktop app).
 
 Certificate-expiry alerts fire only when a certificate **newly** crosses the
 `within` window (compared against the job's previous scan) — a still-expiring

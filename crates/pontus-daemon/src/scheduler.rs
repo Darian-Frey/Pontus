@@ -6,10 +6,10 @@
 //! lock so only one writes to the SQLite store at a time.
 
 use crate::alerts;
-use crate::config::{Config, Job};
+use crate::config::{Config, Job, Monitor};
 use crate::logging;
 use pontus_core::alert::{self, Alert};
-use pontus_core::{Store, diff_observations};
+use pontus_core::{Scope, Store, diff_observations};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::process::Command;
@@ -263,6 +263,128 @@ fn evaluate_cert_expiry(
     Ok(alerts)
 }
 
+/// Build the `pontus-cli monitor` argument vector for one availability monitor.
+pub fn build_monitor_args(db: &str, m: &Monitor) -> Vec<String> {
+    let mut args = vec!["monitor".to_string(), m.targets.clone(), "--db".to_string(), db.to_string()];
+    for scope in m.effective_scope() {
+        args.push("--scope".to_string());
+        args.push(scope);
+    }
+    if let Some(count) = m.count {
+        args.push("--count".to_string());
+        args.push(count.to_string());
+    }
+    if let Some(wait) = m.wait_ms {
+        args.push("--wait-ms".to_string());
+        args.push(wait.to_string());
+    }
+    args
+}
+
+/// Run one availability probe pass, then evaluate + deliver availability alerts.
+async fn monitor_once(cfg: &Arc<Config>, m: &Monitor, lock: &Mutex<()>) {
+    let _guard = lock.lock().await;
+    let args = build_monitor_args(&cfg.db, m);
+    logging::info(&format!("monitor {:?}: probing {} ...", m.name, m.targets));
+    let result = Command::new(&cfg.cli).args(&args).status().await;
+    match result {
+        Ok(status) if status.success() => process_availability(cfg, m).await,
+        Ok(status) => logging::warn(&format!("monitor {:?}: {status}", m.name)),
+        Err(e) => logging::error(&format!(
+            "monitor {:?}: could not launch {:?} ({e})",
+            m.name, cfg.cli
+        )),
+    }
+}
+
+/// Evaluate availability transitions for a monitor's hosts and deliver alerts.
+async fn process_availability(cfg: &Arc<Config>, m: &Monitor) {
+    if m.channels.is_empty() {
+        return; // recording-only monitor
+    }
+    let cfg = Arc::clone(cfg);
+    let name = m.name.clone();
+    let scope = m.effective_scope();
+    let latency = m.latency_ms;
+    let channels = m.channels.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        match evaluate_availability(&cfg.db, &scope, latency, &channels) {
+            Ok(alerts) => {
+                for a in &alerts {
+                    alerts::deliver(&cfg.channels, a);
+                }
+                if !alerts.is_empty() {
+                    logging::info(&format!("monitor {name:?}: {} alert(s) fired", alerts.len()));
+                }
+            }
+            Err(e) => logging::warn(&format!("monitor {name:?}: availability check skipped — {e}")),
+        }
+    })
+    .await;
+    if let Err(e) = joined {
+        logging::warn(&format!("monitor {:?}: availability task panicked: {e}", m.name));
+    }
+}
+
+/// For each in-scope monitored asset, compare its two most recent samples and
+/// raise an alert on a down or latency-breach transition (F-044). Fires only on
+/// the crossing (F-019 exactly-once), scoped to the monitor's own hosts so a
+/// second monitor doesn't re-fire an unrelated host's stale transition.
+fn evaluate_availability(
+    db: &str,
+    scope_specs: &[String],
+    latency_ms: Option<f64>,
+    channels: &[String],
+) -> Result<Vec<Alert>, String> {
+    let store = Store::open(db).map_err(|e| e.to_string())?;
+    let scope = Scope::parse(scope_specs).map_err(|e| e.to_string())?;
+    let mut alerts = Vec::new();
+    for a in store.availability_summary(2).map_err(|e| e.to_string())? {
+        let Some(ip) = a.ip.as_deref().and_then(|s| s.parse().ok()) else { continue };
+        if !scope.contains(ip) {
+            continue;
+        }
+        let recent = store.recent_availability(a.asset_id, 2).map_err(|e| e.to_string())?;
+        let Some(&latest) = recent.first() else { continue };
+        let previous = recent.get(1).copied();
+        let Some(t) = pontus_core::avail::transition(latest, previous, latency_ms) else { continue };
+        let summary = match t {
+            pontus_core::Transition::WentDown => format!("host {ip} is down"),
+            pontus_core::Transition::LatencyBreached => format!(
+                "host {ip} RTT {:.1} ms exceeds the {:.0} ms threshold",
+                latest.rtt_ms.unwrap_or(0.0),
+                latency_ms.unwrap_or(0.0)
+            ),
+        };
+        alerts.push(Alert {
+            rule: "availability".into(),
+            summary,
+            asset_id: a.asset_id,
+            identity: a.identity,
+            ip: a.ip.unwrap_or_default(),
+            channels: channels.to_vec(),
+        });
+    }
+    Ok(alerts)
+}
+
+/// Drive a single availability monitor: an optional immediate probe, then on the
+/// interval. When `once` is set, probe once and return.
+pub async fn run_monitor(cfg: Arc<Config>, m: Monitor, lock: Arc<Mutex<()>>, once: bool) {
+    if once {
+        monitor_once(&cfg, &m, &lock).await;
+        return;
+    }
+    let interval = m.interval();
+    if cfg.run_at_start {
+        monitor_once(&cfg, &m, &lock).await;
+    }
+    loop {
+        sleep(interval).await;
+        monitor_once(&cfg, &m, &lock).await;
+    }
+}
+
 /// Drive a single job forever: an optional immediate run, then on the interval.
 /// When `once` is set, run exactly once and return (used by `--once`).
 pub async fn run_job(
@@ -459,6 +581,77 @@ mod tests {
         };
         store.record(&sig, s, &state).unwrap();
         store.finish_scan(s).unwrap();
+    }
+
+    // --- availability monitoring (F-044) ---
+
+    use pontus_core::avail::Sample;
+
+    fn monitor(latency: Option<f64>) -> Monitor {
+        Monitor {
+            name: "m".into(),
+            targets: "192.168.1.10".into(),
+            interval: "30s".into(),
+            scope: vec![],
+            count: Some(3),
+            wait_ms: Some(500),
+            latency_ms: latency,
+            channels: vec!["log".into()],
+        }
+    }
+
+    #[test]
+    fn monitor_args_map_fields_to_flags() {
+        let args = build_monitor_args("lan.db", &monitor(None));
+        assert_eq!(args[0], "monitor");
+        assert_eq!(args[1], "192.168.1.10");
+        assert!(args.windows(2).any(|w| w == ["--scope", "192.168.1.10"]), "scope defaults to targets");
+        assert!(args.windows(2).any(|w| w == ["--count", "3"]));
+        assert!(args.windows(2).any(|w| w == ["--wait-ms", "500"]));
+    }
+
+    fn record_sample(store: &Store, ip: &str, up: bool, rtt: Option<f64>) {
+        let sig = IdentitySignals { ip: Some(ip.parse().unwrap()), ..Default::default() };
+        store.record_availability(&sig, &Sample { up, rtt_ms: rtt }).unwrap();
+    }
+
+    #[test]
+    fn a_host_going_down_fires_exactly_one_alert() {
+        let db = temp_db();
+        let store = Store::open(&db).unwrap();
+        record_sample(&store, "192.168.1.10", true, Some(5.0)); // baseline: up
+        record_sample(&store, "192.168.1.10", false, None); // now down
+
+        let ch = vec!["log".to_string()];
+        let first = evaluate_availability(&db, &["192.168.1.10".into()], None, &ch).unwrap();
+        assert_eq!(first.len(), 1, "the down transition fires once");
+        assert!(first[0].summary.contains("is down"));
+        assert_eq!(first[0].rule, "availability");
+
+        // Still down on the next probe → no re-fire.
+        record_sample(&store, "192.168.1.10", false, None);
+        let again = evaluate_availability(&db, &["192.168.1.10".into()], None, &ch).unwrap();
+        assert!(again.is_empty(), "a host that stays down does not re-alert");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn a_latency_breach_fires_once_and_scope_filters_hosts() {
+        let db = temp_db();
+        let store = Store::open(&db).unwrap();
+        record_sample(&store, "192.168.1.10", true, Some(20.0)); // under threshold
+        record_sample(&store, "192.168.1.10", true, Some(250.0)); // crosses 100ms
+
+        // Out-of-scope: this host isn't probed by this monitor, so it's ignored.
+        record_sample(&store, "10.0.0.5", true, Some(10.0));
+        record_sample(&store, "10.0.0.5", false, None); // would-be down transition
+
+        let ch = vec!["log".to_string()];
+        let alerts =
+            evaluate_availability(&db, &["192.168.1.10".into()], Some(100.0), &ch).unwrap();
+        assert_eq!(alerts.len(), 1, "only the in-scope latency breach fires");
+        assert!(alerts[0].summary.contains("exceeds"), "{}", alerts[0].summary);
+        let _ = std::fs::remove_file(&db);
     }
 
     #[test]

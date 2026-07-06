@@ -59,6 +59,9 @@ public:
     // Reconciled OS (F-040): every OS signal merged into one guess with an
     // evidence trail. Empty object if the asset has no OS signals.
     QJsonObject reconciledOs(long long assetId);
+    // Availability summary (F-044): per monitored asset, latest status + uptime/RTT
+    // stats over the recent `window` samples, worst-uptime first.
+    QJsonArray availability(long long window = 100);
     bool setAnnotation(long long assetId, const QString& tags, const QString& note,
                        const QString& owner);
 

@@ -8,6 +8,7 @@
 
 pub mod alert;
 pub mod asroute;
+pub mod avail;
 pub mod cred;
 pub mod detect;
 pub mod diff;
@@ -34,6 +35,7 @@ pub mod traceroute;
 pub mod webtech;
 
 pub use alert::{Alert, Condition, Rule, evaluate};
+pub use avail::{AvailStats, Sample, Transition};
 pub use cred::{CredError, Package, SshInventory, SshOptions, gather_ssh_inventory};
 pub use detect::{Detector, NativeDetector, NmapDetector, PortProbe, Service};
 pub use intel::{CveRef, KevCatalog, RiskBand, Vuln, assess, band, host_risk, risk_score};
@@ -54,8 +56,8 @@ pub use scope::{Scope, ScopeError};
 pub use tls::{CertInfo, Finding, ProtocolVersion, TlsReport, inspect};
 pub use webtech::{Category, Tech, WebCorpus, WebFingerprint};
 pub use store::{
-    AssetObservation, AssetSummary, AssetVuln, Edge, HostObservation, HostRisk, RankedVuln,
-    ScanRef, StoredEnrichment, StoredFinding, StoredPackage, Store,
+    AssetObservation, AssetSummary, AssetVuln, AvailAssetSummary, AvailPoint, Edge, HostObservation,
+    HostRisk, RankedVuln, ScanRef, StoredEnrichment, StoredFinding, StoredPackage, Store,
 };
 
 #[cfg(test)]
