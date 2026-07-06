@@ -102,6 +102,15 @@ enum Command {
         #[arg(long)]
         scan: Option<i64>,
     },
+    /// List the estate-wide TLS certificate inventory, soonest expiry first (F-042).
+    /// Built from certificates captured by `scan --inspect`.
+    Certs {
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+        /// Only show certificates expiring within this many days.
+        #[arg(long, value_name = "N")]
+        expiring: Option<i64>,
+    },
     /// List installed packages gathered by a credentialed scan (F-022).
     Packages {
         #[arg(long, default_value = "pontus.db")]
@@ -501,6 +510,7 @@ async fn main() -> ExitCode {
         }
         Command::Assets { db } => list_assets(&db),
         Command::Overview { db } => print_overview(&db),
+        Command::Certs { db, expiring } => list_certs(&db, expiring),
         Command::Annotate { asset, db, tags, note, owner, clear } => {
             annotate(&db, asset, tags, note, owner, clear)
         }
@@ -1009,6 +1019,51 @@ fn list_assets(db: &str) -> Result<(), Box<dyn std::error::Error>> {
             tags,
             a.owner.as_deref().unwrap_or("-"),
             a.last_seen,
+        );
+    }
+    Ok(())
+}
+
+/// List the TLS certificate inventory, soonest expiry first (F-042).
+fn list_certs(db: &str, expiring: Option<i64>) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::open(db)?;
+    let now = chrono::Utc::now().timestamp();
+    let certs: Vec<_> = store
+        .certificates()?
+        .into_iter()
+        .filter(|c| match (expiring, c.not_after) {
+            (Some(days), Some(exp)) => (exp - now) / 86_400 <= days,
+            (Some(_), None) => false, // no expiry known → not "expiring soon"
+            (None, _) => true,
+        })
+        .collect();
+    if certs.is_empty() {
+        match expiring {
+            Some(days) => println!("no certificates expiring within {days} day(s)"),
+            None => println!("no certificates recorded (scan with --inspect to capture them)"),
+        }
+        return Ok(());
+    }
+    println!("{:<24}  {:>5}  {:<5}  {:<12}  {:>5}  SUBJECT", "HOST", "PORT", "GRADE", "EXPIRES", "DAYS");
+    for c in certs {
+        let host = c.ip.as_deref().unwrap_or(&c.identity);
+        let (expires, days) = match c.not_after {
+            Some(exp) => {
+                let date = chrono::DateTime::from_timestamp(exp, 0)
+                    .map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_else(|| "?".into());
+                (date, ((exp - now) / 86_400).to_string())
+            }
+            None => ("—".to_string(), "—".to_string()),
+        };
+        println!(
+            "{:<24}  {:>5}  {:<5}  {:<12}  {:>5}  {}",
+            host,
+            c.port,
+            c.grade,
+            expires,
+            days,
+            c.subject.as_deref().unwrap_or("-"),
         );
     }
     Ok(())

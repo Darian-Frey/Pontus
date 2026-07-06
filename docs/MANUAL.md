@@ -209,6 +209,22 @@ checks two misconfigurations over your `dig`: whether a nameserver allows a full
 The probed nameservers are scope-enforced (default scope = the domain's own
 nameservers); out-of-scope servers are skipped.
 
+**Certificate inventory — `certs`**
+
+```bash
+pontus-cli certs                    # every captured TLS cert, soonest expiry first
+pontus-cli certs --expiring 30      # only certs expiring within 30 days (or expired)
+```
+
+Aggregates every TLS certificate an `--inspect` scan has captured (see `scan
+--inspect` and the `tls` command) into one estate-wide table — HOST, PORT, GRADE,
+EXPIRES, DAYS, SUBJECT — sorted soonest-expiry first. **GRADE** is an A–F posture
+grade derived from the observed protocols/ciphers/certificate state (deprecated
+TLS, weak ciphers, self-signed or expired all pull it down). Capture a cert first
+with a scan like `pontus-cli scan <host> --ports 443,8443 --inspect`; a TLS 1.3-only
+server encrypts its certificate, so its expiry may be blank. For continuous expiry
+alerting, see the daemon's `[cert_expiry]` section (§5).
+
 ### 3.5 Enrichment — `enrich`
 
 ```bash
@@ -334,6 +350,8 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   - *Risk / vulnerabilities…* (Ctrl+R) — hosts worst-first with a per-host CVE
     breakdown (band-coloured, KEV-badged); double-click a CVE to open it on NVD.
   - *Plugin findings…* (Ctrl+F) — a scan's findings, severity-coloured/sortable.
+  - *Certificates…* — every captured TLS certificate, soonest expiry first, with a
+    posture grade; rows amber under 30 days, red under 14 or expired.
   - *Local network config…* (Ctrl+L) — this machine's interfaces and listening ports.
   - *Plugin registry…* — browse a signed registry and install plugins (§7.4).
   - *Theme* — **Dark**, **Light**, **System** (follows the OS light/dark
@@ -393,7 +411,18 @@ to = ["admin@example.com"]
 username = "pontus@example.com"
 password = "…"
 tls = "starttls"                    # starttls | tls | none
+
+# --- Certificate-expiry monitoring (F-042) ---
+# Requires a job with inspect = true to capture certificates.
+[cert_expiry]
+within = "30d"                      # alert when a cert expires within this window
+channels = ["log", "slack"]
 ```
+
+Certificate-expiry alerts fire only when a certificate **newly** crosses the
+`within` window (compared against the job's previous scan) — a still-expiring
+certificate isn't re-announced every run — so, like drift alerts, each expiry is
+reported once. Add `inspect = true` to a job so its scans capture certificates.
 
 After each scan the daemon diffs it against the job's previous scan and delivers
 matching alerts. Because a diff reports a change once, **an alert fires exactly

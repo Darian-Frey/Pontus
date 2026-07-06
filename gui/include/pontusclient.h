@@ -32,6 +32,8 @@ public:
     QJsonArray risk(long long scanId);
     QJsonArray observations(long long scanId);
     QJsonArray findings(long long scanId);
+    // Estate-wide TLS certificate inventory, soonest expiry first (F-042).
+    QJsonArray certificates();
     // Render a scan as a report ("html"/"json"/"sarif"/"csv"); empty on failure.
     QString exportScan(long long scanId, const QString& format);
     // Fetch + verify a plugin registry's index; empty array if it can't be

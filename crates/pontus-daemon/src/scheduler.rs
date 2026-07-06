@@ -77,6 +77,9 @@ async fn run_once(cfg: &Arc<Config>, rules: &Arc<Vec<alert::Rule>>, job: &Job, l
             if !rules.is_empty() {
                 process_alerts(cfg, rules, job).await;
             }
+            if cfg.cert_expiry.is_some() {
+                process_cert_expiry(cfg, job).await;
+            }
         }
         Ok(status) => {
             logging::warn(&format!("job {:?}: {status} after {secs:.1}s", job.name));
@@ -137,6 +140,127 @@ fn evaluate_drift(db: &str, targets: &str, rules: &[alert::Rule]) -> Result<Vec<
     let previous = store.observations_for_scan(mine[1]).map_err(|e| e.to_string())?;
     let diffs = diff_observations(&previous, &latest);
     Ok(alert::evaluate(rules, &diffs))
+}
+
+/// Evaluate certificate expiry (F-042) after a scan and deliver alerts. Runs on a
+/// blocking thread (store read + delivery are blocking).
+async fn process_cert_expiry(cfg: &Arc<Config>, job: &Job) {
+    let Some(ce) = &cfg.cert_expiry else { return };
+    let within = match crate::config::parse_duration(&ce.within) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => {
+            logging::warn(&format!("cert-expiry: bad `within` ({e}) — skipped"));
+            return;
+        }
+    };
+    let cfg = Arc::clone(cfg);
+    let channels = ce.channels.clone();
+    let name = job.name.clone();
+    let targets = job.targets.clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let joined = tokio::task::spawn_blocking(move || {
+        match evaluate_cert_expiry(&cfg.db, &targets, within, now, &channels) {
+            Ok(alerts) => {
+                for a in &alerts {
+                    alerts::deliver(&cfg.channels, a);
+                }
+                if !alerts.is_empty() {
+                    logging::info(&format!(
+                        "job {name:?}: {} certificate-expiry alert(s) fired",
+                        alerts.len()
+                    ));
+                }
+            }
+            Err(e) => logging::warn(&format!("job {name:?}: cert-expiry check skipped — {e}")),
+        }
+    })
+    .await;
+    if let Err(e) = joined {
+        logging::warn(&format!("job {:?}: cert-expiry task panicked: {e}", job.name));
+    }
+}
+
+/// Certificates (asset_id, port) → expiry timestamp captured in one scan.
+fn cert_expiries(
+    store: &Store,
+    scan_id: i64,
+) -> Result<std::collections::HashMap<(i64, u16), i64>, String> {
+    let obs = store.observations_for_scan(scan_id).map_err(|e| e.to_string())?;
+    let mut out = std::collections::HashMap::new();
+    for h in &obs {
+        for p in &h.state.open_ports {
+            if let Some(tls) = &p.tls {
+                if let Some(exp) = tls.cert_not_after {
+                    out.insert((h.asset_id, p.port), exp);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Raise an alert for every captured certificate that expires within `within`
+/// seconds of `now` and did *not* already fall inside that window at this job's
+/// previous scan — so a still-expiring certificate does not re-fire every run,
+/// mirroring the "exactly once" drift semantics (F-019). The first scan of a
+/// range has no baseline, so all in-window certificates alert as first notice.
+fn evaluate_cert_expiry(
+    db: &str,
+    targets: &str,
+    within: i64,
+    now: i64,
+    channels: &[String],
+) -> Result<Vec<Alert>, String> {
+    let store = Store::open(db).map_err(|e| e.to_string())?;
+    let scans = store.recent_scans(64).map_err(|e| e.to_string())?;
+    let mine: Vec<i64> = scans
+        .iter()
+        .filter(|s| s.targets == targets && s.finished_at.is_some())
+        .map(|s| s.id)
+        .collect();
+    let Some(&latest) = mine.first() else { return Ok(Vec::new()) };
+    let threshold = now + within;
+    let prev = match mine.get(1) {
+        Some(&id) => cert_expiries(&store, id)?,
+        None => std::collections::HashMap::new(),
+    };
+
+    // Reuse the estate cert inventory (grade, subject, identity) for the message,
+    // keyed by (asset_id, port); the per-scan maps decide *whether* to fire.
+    let inventory = store.certificates().map_err(|e| e.to_string())?;
+    let latest_certs = cert_expiries(&store, latest)?;
+
+    let mut alerts = Vec::new();
+    for cert in &inventory {
+        let Some(&exp) = latest_certs.get(&(cert.asset_id, cert.port)) else { continue };
+        if exp > threshold {
+            continue; // still comfortably valid
+        }
+        // Newly crossed: not already inside the window at the previous scan.
+        let was_in_window = prev.get(&(cert.asset_id, cert.port)).is_some_and(|&p| p <= threshold);
+        if was_in_window {
+            continue;
+        }
+        let days = (exp - now) / 86_400;
+        let subject = cert.subject.clone().unwrap_or_else(|| "certificate".into());
+        let summary = if exp < now {
+            format!("certificate on tcp/{} ({subject}) has expired", cert.port)
+        } else {
+            format!("certificate on tcp/{} ({subject}) expires in {days} day(s)", cert.port)
+        };
+        alerts.push(Alert {
+            rule: "cert-expiry".into(),
+            summary,
+            asset_id: cert.asset_id,
+            identity: cert.identity.clone(),
+            ip: cert.ip.clone().unwrap_or_default(),
+            channels: channels.to_vec(),
+        });
+    }
+    Ok(alerts)
 }
 
 /// Drive a single job forever: an optional immediate run, then on the interval.
@@ -302,6 +426,96 @@ mod tests {
         let again =
             evaluate_drift(&db, "192.168.1.0/24", &[rule(Condition::PortOpened, Some(80))]).unwrap();
         assert!(again.is_empty(), "an unchanged port does not re-alert");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    // --- evaluate_cert_expiry: certificate expiry monitoring (F-042) ---
+
+    use pontus_core::TlsObservation;
+
+    /// Record a scan whose single host exposes a TLS cert on `port` expiring at
+    /// `not_after`.
+    fn record_cert_scan(store: &Store, targets: &str, mac: &str, port: u16, not_after: i64) {
+        let s = store.begin_scan(targets, targets, Some("test")).unwrap();
+        let sig = IdentitySignals {
+            mac: Some(mac.to_string()),
+            ip: Some("192.168.1.10".parse().unwrap()),
+            ..Default::default()
+        };
+        let state = ObservationState {
+            up: true,
+            open_ports: vec![PortObservation {
+                port,
+                proto: "tcp".into(),
+                tls: Some(TlsObservation {
+                    protocols: vec!["TLS 1.2".into()],
+                    cert_subject: Some("CN=host".into()),
+                    cert_not_after: Some(not_after),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        store.record(&sig, s, &state).unwrap();
+        store.finish_scan(s).unwrap();
+    }
+
+    #[test]
+    fn a_cert_nearing_expiry_fires_once_then_stops() {
+        let db = temp_db();
+        let store = Store::open(&db).unwrap();
+        let now = 1_000_000_000i64;
+        let within = 30 * 86_400; // 30 days
+        let mac = "aa:bb:cc:dd:ee:ff";
+        // Cert expires in 10 days — inside the 30-day window.
+        record_cert_scan(&store, "192.168.1.0/24", mac, 443, now + 10 * 86_400);
+
+        let ch = vec!["log".to_string()];
+        let first = evaluate_cert_expiry(&db, "192.168.1.0/24", within, now, &ch).unwrap();
+        assert_eq!(first.len(), 1, "first scan of a near-expiry cert alerts");
+        assert!(first[0].summary.contains("expires in 10 day(s)"), "{}", first[0].summary);
+        assert_eq!(first[0].rule, "cert-expiry");
+
+        // A second identical scan: the cert was already in-window last time → silent.
+        record_cert_scan(&store, "192.168.1.0/24", mac, 443, now + 10 * 86_400);
+        let again = evaluate_cert_expiry(&db, "192.168.1.0/24", within, now, &ch).unwrap();
+        assert!(again.is_empty(), "a still-expiring cert does not re-fire every run");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn a_far_future_cert_never_alerts() {
+        let db = temp_db();
+        let store = Store::open(&db).unwrap();
+        let now = 1_000_000_000i64;
+        let within = 30 * 86_400;
+        record_cert_scan(&store, "192.168.1.0/24", "aa:bb:cc:dd:ee:ff", 443, now + 365 * 86_400);
+
+        let alerts =
+            evaluate_cert_expiry(&db, "192.168.1.0/24", within, now, &["log".into()]).unwrap();
+        assert!(alerts.is_empty(), "a cert a year out is comfortably valid");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn a_cert_crossing_into_the_window_fires_on_that_scan() {
+        let db = temp_db();
+        let store = Store::open(&db).unwrap();
+        let now = 1_000_000_000i64;
+        let within = 30 * 86_400;
+        let mac = "aa:bb:cc:dd:ee:ff";
+        // First scan: comfortably valid (60 days out) → no alert baseline.
+        record_cert_scan(&store, "192.168.1.0/24", mac, 443, now + 60 * 86_400);
+        let baseline =
+            evaluate_cert_expiry(&db, "192.168.1.0/24", within, now, &["log".into()]).unwrap();
+        assert!(baseline.is_empty(), "60 days out is outside the window");
+
+        // Time passes; a re-observation now shows it 20 days out → newly crossed.
+        record_cert_scan(&store, "192.168.1.0/24", mac, 443, now + 20 * 86_400);
+        let crossed =
+            evaluate_cert_expiry(&db, "192.168.1.0/24", within, now, &["log".into()]).unwrap();
+        assert_eq!(crossed.len(), 1, "a cert newly inside the window alerts");
         let _ = std::fs::remove_file(&db);
     }
 

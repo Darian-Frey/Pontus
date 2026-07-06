@@ -418,3 +418,48 @@ fn asset_risk_timeline_tracks_exposure_and_risk_across_scans() {
     assert!(tl[1].risk > 1000.0, "KEV dominates the score: {}", tl[1].risk);
     assert_eq!(tl[1].band, "critical");
 }
+
+#[test]
+fn certificate_inventory_sorts_by_expiry_and_grades() {
+    // F-042: the cert inventory aggregates each asset's latest TLS observation,
+    // soonest expiry first, with a posture grade.
+    use pontus_core::{PortObservation, TlsObservation};
+
+    let store = Store::open_in_memory().unwrap();
+    let s = store.begin_scan("n", "s", None).unwrap();
+
+    // Host A: an expiring-soon, clean cert (grade A).
+    let tls_a = TlsObservation {
+        protocols: vec!["TLS 1.2".into(), "TLS 1.3".into()],
+        cert_subject: Some("CN=a.example".into()),
+        cert_not_after: Some(1_000),
+        ..Default::default()
+    };
+    store.record(&sig(Some("aa:aa:aa:aa:aa:aa"), "10.0.0.1"), s,
+        &ObservationState { up: true,
+            open_ports: vec![PortObservation { port: 443, proto: "tcp".into(), tls: Some(tls_a), ..Default::default() }],
+            ..Default::default() }).unwrap();
+
+    // Host B: a later-expiring, self-signed cert (grade C).
+    let tls_b = TlsObservation {
+        protocols: vec!["TLS 1.2".into()],
+        cert_subject: Some("CN=b.example".into()),
+        cert_not_after: Some(9_000),
+        self_signed: true,
+        ..Default::default()
+    };
+    store.record(&sig(Some("bb:bb:bb:bb:bb:bb"), "10.0.0.2"), s,
+        &ObservationState { up: true,
+            open_ports: vec![PortObservation { port: 8443, proto: "tcp".into(), tls: Some(tls_b), ..Default::default() }],
+            ..Default::default() }).unwrap();
+    store.finish_scan(s).unwrap();
+
+    let certs = store.certificates().unwrap();
+    assert_eq!(certs.len(), 2);
+    // Soonest expiry (1000) first.
+    assert_eq!(certs[0].not_after, Some(1_000));
+    assert_eq!(certs[0].port, 443);
+    assert_eq!(certs[0].grade, "A");
+    assert_eq!(certs[1].grade, "C"); // self-signed
+    assert!(certs[1].self_signed);
+}

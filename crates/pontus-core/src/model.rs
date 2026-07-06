@@ -95,6 +95,31 @@ pub struct TlsObservation {
     pub findings: Vec<String>,
 }
 
+impl TlsObservation {
+    /// An SSL-Labs-style posture grade (A–F) derived from the observed protocols,
+    /// weak-cipher acceptance and certificate findings (F-042). A clean-room
+    /// heuristic — worst applicable cap wins.
+    pub fn grade(&self) -> String {
+        let has = |p: &str| self.protocols.iter().any(|x| x == p);
+        let finding = |kw: &str| self.findings.iter().any(|f| f.to_lowercase().contains(kw));
+        // Fatal: obsolete SSL, or an expired certificate.
+        if has("SSLv3") || finding("expired") {
+            return "F".to_string();
+        }
+        let mut worst = b'A';
+        if (has("TLS 1.0") || has("TLS 1.1")) && b'C' > worst {
+            worst = b'C'; // deprecated protocols (RFC 8996)
+        }
+        if !self.weak_ciphers.is_empty() && b'B' > worst {
+            worst = b'B';
+        }
+        if (self.self_signed || finding("self-signed") || finding("mismatch")) && b'C' > worst {
+            worst = b'C';
+        }
+        (worst as char).to_string()
+    }
+}
+
 /// One web technology identified on a port (F-017).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TechObservation {
@@ -144,5 +169,21 @@ mod tests {
         };
         let back: PortObservation = serde_json::from_str(&serde_json::to_string(&rich).unwrap()).unwrap();
         assert_eq!(rich, back);
+    }
+
+    #[test]
+    fn tls_posture_grade() {
+        let g = |o: TlsObservation| o.grade();
+        // Clean modern posture → A.
+        assert_eq!(g(TlsObservation { protocols: vec!["TLS 1.2".into(), "TLS 1.3".into()], ..Default::default() }), "A");
+        // Weak ciphers → B.
+        assert_eq!(g(TlsObservation { protocols: vec!["TLS 1.2".into()], weak_ciphers: vec!["3DES".into()], ..Default::default() }), "B");
+        // Deprecated TLS 1.0 → C.
+        assert_eq!(g(TlsObservation { protocols: vec!["TLS 1.0".into(), "TLS 1.2".into()], ..Default::default() }), "C");
+        // Self-signed → C.
+        assert_eq!(g(TlsObservation { protocols: vec!["TLS 1.2".into()], self_signed: true, ..Default::default() }), "C");
+        // Expired / SSLv3 → F (fatal).
+        assert_eq!(g(TlsObservation { protocols: vec!["TLS 1.2".into()], findings: vec!["certificate has expired".into()], ..Default::default() }), "F");
+        assert_eq!(g(TlsObservation { protocols: vec!["SSLv3".into(), "TLS 1.2".into()], ..Default::default() }), "F");
     }
 }
