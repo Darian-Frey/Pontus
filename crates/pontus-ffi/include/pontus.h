@@ -87,6 +87,11 @@ char *pontus_asset_risk_timeline_json(PontusHandle *handle, long long asset_id);
  * frees. */
 char *pontus_certificates_json(PontusHandle *handle);
 
+/* JSON of an asset's reconciled OS (F-040): every collected OS signal merged into
+ * one best guess with a confidence and an evidence trail, or "null" if the asset
+ * has no OS signals. Caller frees. */
+char *pontus_reconciled_os_json(PontusHandle *handle, long long asset_id);
+
 /* JSON of the overview-dashboard summary (F-031): total/up/down asset counts,
  * new-since-baseline, most-exposed services and recent drift. Caller frees. */
 char *pontus_overview_json(PontusHandle *handle);

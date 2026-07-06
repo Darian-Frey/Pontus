@@ -56,6 +56,9 @@ public:
     QJsonObject annotation(long long assetId); // empty object if none set
     // Asset enrichment (F-027): ASN/owner/country/cloud. Empty if not enriched.
     QJsonObject enrichment(long long assetId);
+    // Reconciled OS (F-040): every OS signal merged into one guess with an
+    // evidence trail. Empty object if the asset has no OS signals.
+    QJsonObject reconciledOs(long long assetId);
     bool setAnnotation(long long assetId, const QString& tags, const QString& note,
                        const QString& owner);
 

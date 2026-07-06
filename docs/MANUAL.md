@@ -169,6 +169,21 @@ Vulnerabilities come from `scan --assess-vulns` (network-service detection) or
 "fix-this-first" queue: KEV dominates, then EPSS (exploitation probability), then
 CVSS.
 
+**Reconciled OS — `os`**
+
+```bash
+pontus-cli os               # each asset's reconciled OS, confidence and sources
+pontus-cli os --evidence    # plus the full per-source evidence trail
+```
+
+Pontus learns a host's OS from several angles — the passive stack/banner
+fingerprint of a scan, and the exact `/etc/os-release` of a credentialed
+`ssh-inventory` (§3.6). `os` merges them into one best guess: the credentialed
+answer outranks a passive inference, agreement between independent signals lifts
+the confidence, and a signal that disagrees is kept but flagged `(conflicts)` in
+the evidence trail. The same reconciled OS shows in the desktop app's asset detail
+pane.
+
 ### 3.4 Deep inspection — `tls`, `http`
 
 ```bash

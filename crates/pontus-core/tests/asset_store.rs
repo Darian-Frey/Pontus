@@ -463,3 +463,65 @@ fn certificate_inventory_sorts_by_expiry_and_grades() {
     assert_eq!(certs[1].grade, "C"); // self-signed
     assert!(certs[1].self_signed);
 }
+
+#[test]
+fn os_signals_reconcile_per_asset_credentialed_over_passive() {
+    // F-040: signals from several sources on one asset merge into a single guess;
+    // the credentialed os-release outranks a passive fingerprint and, when they
+    // agree, confidence climbs above the strongest single signal.
+    use pontus_core::osrecon::{OsSignal, OsSource};
+
+    let store = Store::open_in_memory().unwrap();
+    let s = store.begin_scan("n", "s", None).unwrap();
+    let asset = store
+        .record(&sig(Some("aa:aa:aa:aa:aa:aa"), "10.0.0.1"), s,
+            &ObservationState { up: true, ..Default::default() })
+        .unwrap();
+    store.finish_scan(s).unwrap();
+
+    // No signals yet → no reconciled OS.
+    assert!(store.reconciled_os(asset).unwrap().is_none());
+
+    // A passive fingerprint lands first.
+    store
+        .record_os_signal(asset, &OsSignal {
+            source: OsSource::Passive,
+            family: "Linux/Unix".into(),
+            detail: None,
+            confidence: 0.8,
+            evidence: "TCP options MSTNW, initial TTL 64".into(),
+        })
+        .unwrap();
+    let passive_only = store.reconciled_os(asset).unwrap().unwrap();
+    assert_eq!(passive_only.family, "Linux/Unix");
+    assert!((passive_only.confidence - 0.8).abs() < 1e-4);
+
+    // Then a credentialed os-release confirms it with a specific distro.
+    store
+        .record_os_signal(asset, &OsSignal {
+            source: OsSource::Credentialed,
+            family: "Linux/Unix".into(),
+            detail: Some("Ubuntu 22.04.4 LTS".into()),
+            confidence: 0.98,
+            evidence: "/etc/os-release: Ubuntu 22.04.4 LTS".into(),
+        })
+        .unwrap();
+    let reconciled = store.reconciled_os(asset).unwrap().unwrap();
+    assert_eq!(reconciled.family, "Linux/Unix");
+    assert_eq!(reconciled.detail.as_deref(), Some("Ubuntu 22.04.4 LTS"), "credentialed detail wins");
+    assert!(reconciled.confidence > 0.98, "agreement lifts confidence: {}", reconciled.confidence);
+    assert_eq!(reconciled.sources.len(), 2, "both sources agree on the family");
+    assert!(reconciled.evidence[0].contains("os-release"), "strongest source cited first");
+
+    // Re-observing the passive source replaces its row (one per source), not appends.
+    store
+        .record_os_signal(asset, &OsSignal {
+            source: OsSource::Passive,
+            family: "Linux/Unix".into(),
+            detail: None,
+            confidence: 0.7,
+            evidence: "initial TTL 64".into(),
+        })
+        .unwrap();
+    assert_eq!(store.os_signals_for_asset(asset).unwrap().len(), 2, "still one row per source");
+}

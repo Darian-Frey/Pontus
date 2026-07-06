@@ -22,6 +22,7 @@ pub mod model;
 pub mod netinfo;
 pub mod nmap;
 pub mod os;
+pub mod osrecon;
 mod raw;
 pub mod rdns;
 pub mod registry;
@@ -48,6 +49,7 @@ pub use netinfo::{Interface, IfAddr, ListenPort, LocalConfig, local_config};
 pub use os::{
     NativeOsDetector, NmapOsDetector, OsCorpus, OsDetector, OsGuess, OsSignals, fingerprint,
 };
+pub use osrecon::{OsSignal, OsSource, ReconciledOs, os_family, reconcile};
 pub use scope::{Scope, ScopeError};
 pub use tls::{CertInfo, Finding, ProtocolVersion, TlsReport, inspect};
 pub use webtech::{Category, Tech, WebCorpus, WebFingerprint};

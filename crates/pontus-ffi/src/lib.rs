@@ -306,6 +306,20 @@ pub unsafe extern "C" fn pontus_certificates_json(handle: *mut PontusHandle) -> 
     with_handle(handle, |h| serde_json::to_string(&h.store.certificates().ok()?).ok())
 }
 
+/// JSON of an asset's reconciled OS (F-040): every collected OS signal merged into
+/// one best guess — `{"family":…,"detail":…|null,"confidence":…,"evidence":[…],
+/// "sources":[…]}` — or `null` if the asset has no OS signals. Caller frees.
+///
+/// # Safety
+/// `handle` must be a valid handle from [`pontus_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pontus_reconciled_os_json(
+    handle: *mut PontusHandle,
+    asset_id: i64,
+) -> *mut c_char {
+    with_handle(handle, |h| serde_json::to_string(&h.store.reconciled_os(asset_id).ok()?).ok())
+}
+
 /// JSON of the overview-dashboard summary (F-031): `{"total_assets":…,"up":…,
 /// "down":…,"new_since_baseline":…|null,"top_services":[{"service":…,"hosts":…},…],
 /// "drift":{"from_scan":…,"to_scan":…,"hosts_new":…,…}|null}`. Caller frees.
@@ -501,6 +515,25 @@ mod tests {
             ..Default::default()
         };
         store.record_enrichment(1, "1.1.1.1", &enr).unwrap();
+        // Two agreeing OS signals for the reconciliation view (F-040).
+        store
+            .record_os_signal(1, &pontus_core::osrecon::OsSignal {
+                source: pontus_core::osrecon::OsSource::Passive,
+                family: "Linux/Unix".to_string(),
+                detail: None,
+                confidence: 0.8,
+                evidence: "TCP options MSTNW".to_string(),
+            })
+            .unwrap();
+        store
+            .record_os_signal(1, &pontus_core::osrecon::OsSignal {
+                source: pontus_core::osrecon::OsSource::Credentialed,
+                family: "Linux/Unix".to_string(),
+                detail: Some("Ubuntu 22.04.4 LTS".to_string()),
+                confidence: 0.98,
+                evidence: "/etc/os-release: Ubuntu 22.04.4 LTS".to_string(),
+            })
+            .unwrap();
     }
 
     fn read_and_free(ptr: *mut c_char) -> String {
@@ -574,6 +607,14 @@ mod tests {
         let certs = read_and_free(unsafe { pontus_certificates_json(handle) });
         assert!(certs.contains("\"port\":443") && certs.contains("CN=192.168.1.5")
                 && certs.contains("\"grade\":\"A\""), "certificate inventory: {certs}");
+
+        // Reconciled OS over the ABI (F-040): the passive + credentialed signals
+        // merge to Ubuntu, with an evidence trail. Asset 2 (no signals) → null.
+        let os = read_and_free(unsafe { pontus_reconciled_os_json(handle, 1) });
+        assert!(os.contains("Ubuntu 22.04.4 LTS") && os.contains("Linux/Unix")
+                && os.contains("os-release"), "reconciled OS: {os}");
+        assert_eq!(read_and_free(unsafe { pontus_reconciled_os_json(handle, 2) }), "null",
+                   "an asset with no OS signals reconciles to null");
 
         // Overview summary over the ABI (F-031): one asset, up, exposing tcp/22 ssh.
         let overview = read_and_free(unsafe { pontus_overview_json(handle) });
