@@ -164,6 +164,38 @@ impl PluginRunner for LuaRunner {
                 })?;
                 pontus.set("smtp_relay_test", smtp_relay_test)?;
 
+                // SNMP walk (F-046): returns an array of { oid, value } pairs.
+                let snmp_walk = scope.create_function(
+                    |lua, (host, community, root): (String, String, String)| {
+                        let pairs = caps.snmp_walk(&host, &community, &root).map_err(mlua::Error::external)?;
+                        let arr = lua.create_table()?;
+                        for (i, (oid, value)) in pairs.into_iter().enumerate() {
+                            let t = lua.create_table()?;
+                            t.set("oid", oid)?;
+                            t.set("value", value)?;
+                            arr.set(i + 1, t)?;
+                        }
+                        Ok(arr)
+                    },
+                )?;
+                pontus.set("snmp_walk", snmp_walk)?;
+
+                // NetBIOS node status (F-046): array of { name, suffix, group, service }.
+                let netbios_names = scope.create_function(|lua, host: String| {
+                    let names = caps.netbios_names(&host).map_err(mlua::Error::external)?;
+                    let arr = lua.create_table()?;
+                    for (i, n) in names.into_iter().enumerate() {
+                        let t = lua.create_table()?;
+                        t.set("service", n.service())?;
+                        t.set("name", n.name)?;
+                        t.set("suffix", n.suffix)?;
+                        t.set("group", n.group)?;
+                        arr.set(i + 1, t)?;
+                    }
+                    Ok(arr)
+                })?;
+                pontus.set("netbios_names", netbios_names)?;
+
                 lua.globals().set("pontus", pontus)?;
 
                 let target_val = lua.to_value(target)?;
@@ -429,6 +461,22 @@ mod tests {
                 detail: "250 OK".into(),
             }))
         }
+        fn snmp_walk(&self, _host: &str, community: &str, root: &str) -> Result<Vec<(String, String)>, CapError> {
+            // Only "public" answers; the system subtree returns two scalars.
+            if community != "public" || !root.starts_with("1.3.6.1.2.1.1") {
+                return Ok(Vec::new());
+            }
+            Ok(vec![
+                ("1.3.6.1.2.1.1.1.0".into(), "Test Router v2".into()), // sysDescr
+                ("1.3.6.1.2.1.1.5.0".into(), "core-sw-01".into()),     // sysName
+            ])
+        }
+        fn netbios_names(&self, _host: &str) -> Result<Vec<crate::NbName>, CapError> {
+            Ok(vec![
+                crate::NbName { name: "FILESRV".into(), suffix: 0x20, group: false },
+                crate::NbName { name: "WORKGROUP".into(), suffix: 0x00, group: true },
+            ])
+        }
     }
 
     #[test]
@@ -468,6 +516,46 @@ mod tests {
         assert!(findings[0].title.contains("open relay") && findings[0].severity == Severity::High);
 
         // No SMTP port observed → nothing probed.
+        assert!(h
+            .run_with(&plugin, &Target::new("10.0.0.1").with_port(80, "tcp"), &StubExposure)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn first_party_snmp_walk_enumerates_the_system_group() {
+        let mut h = PluginHost::new();
+        h.register(Box::new(LuaRunner::new()));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/snmp-walk.lua");
+        let plugin = Plugin::from_path("snmp-walk", Language::Lua, path);
+        // 161/udp observed → the walk runs.
+        let target = Target::new("10.0.0.1").with_port(161, "udp");
+        let findings = h.run_with(&plugin, &target, &StubExposure).unwrap();
+        assert!(findings.iter().any(|f| f.title.contains("walkable") && f.severity == Severity::Medium));
+        assert!(findings.iter().any(|f| f.title.starts_with("sysDescr") && f.description.contains("Test Router v2")));
+        assert!(findings.iter().any(|f| f.title.starts_with("sysName") && f.description.contains("core-sw-01")));
+
+        // No 161/udp observed → nothing walked.
+        assert!(h
+            .run_with(&plugin, &Target::new("10.0.0.1").with_port(80, "tcp"), &StubExposure)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn first_party_netbios_enum_lists_the_name_table() {
+        let mut h = PluginHost::new();
+        h.register(Box::new(LuaRunner::new()));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/netbios-enum.lua");
+        let plugin = Plugin::from_path("netbios-enum", Language::Lua, path);
+        let target = Target::new("10.0.0.1").with_port(137, "udp");
+        let findings = h.run_with(&plugin, &target, &StubExposure).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].title.contains("NetBIOS names"));
+        assert!(findings[0].description.contains("FILESRV") && findings[0].description.contains("file server"));
+        assert!(findings[0].description.contains("WORKGROUP"));
+
+        // No 137/udp → nothing enumerated.
         assert!(h
             .run_with(&plugin, &Target::new("10.0.0.1").with_port(80, "tcp"), &StubExposure)
             .unwrap()

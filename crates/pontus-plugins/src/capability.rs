@@ -7,6 +7,7 @@
 //! the host already authorised for the scan. [`NetCapabilities`] is the real
 //! implementation (scope predicate + `ureq`); [`NoCapabilities`] grants nothing.
 
+use crate::netbios::{self, NbName};
 use crate::snmp;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -110,6 +111,19 @@ pub trait HostCapabilities: Send + Sync {
     /// **never** sending message DATA. `Ok(None)` when the host doesn't speak
     /// SMTP. Default: unavailable.
     fn smtp_relay_test(&self, _host: &str, _port: u16) -> Result<Option<SmtpRelay>, CapError> {
+        Err(CapError::Unavailable)
+    }
+
+    /// Walk an SNMP subtree from `root` (dotted OID) with `community` (v2c GetNext
+    /// over UDP 161), returning `(oid, value)` pairs (F-046). Bounded internally so
+    /// a large table can't run away. Empty when nothing answers. Default: unavailable.
+    fn snmp_walk(&self, _host: &str, _community: &str, _root: &str) -> Result<Vec<(String, String)>, CapError> {
+        Err(CapError::Unavailable)
+    }
+
+    /// Fetch a host's NetBIOS name table via a node-status (NBSTAT) query on
+    /// UDP 137 (F-046). Empty when the host doesn't answer. Default: unavailable.
+    fn netbios_names(&self, _host: &str) -> Result<Vec<NbName>, CapError> {
         Err(CapError::Unavailable)
     }
 }
@@ -307,6 +321,65 @@ impl HostCapabilities for NetCapabilities {
         // Clean up: abandon the transaction and close politely.
         let _ = writer.write_all(b"RSET\r\nQUIT\r\n");
         Ok(Some(SmtpRelay { banner, relay_open, detail }))
+    }
+
+    fn snmp_walk(&self, host: &str, community: &str, root: &str) -> Result<Vec<(String, String)>, CapError> {
+        let root_arcs = snmp::parse_oid(root).ok_or_else(|| CapError::BadUrl(format!("oid {root}")))?;
+        let target = (host, 161u16)
+            .to_socket_addrs()
+            .map_err(|e| CapError::BadUrl(format!("{host}: {e}")))?
+            .find(|a| (self.allow)(a.ip()))
+            .ok_or_else(|| CapError::OutOfScope(host.to_string()))?;
+
+        let bind = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let Ok(sock) = UdpSocket::bind(bind) else { return Ok(Vec::new()) };
+        let _ = sock.set_read_timeout(Some(self.timeout));
+
+        // GetNext from `root`, following each returned OID, until it leaves the
+        // subtree, the agent reports endOfMibView, or we hit the step cap.
+        const MAX_STEPS: usize = 128;
+        let mut out = Vec::new();
+        let mut current = root_arcs.clone();
+        for step in 0..MAX_STEPS {
+            let req = snmp::encode_getnext(community, SNMP_REQUEST_ID.wrapping_add(step as u32), &current);
+            if sock.send_to(&req, target).is_err() {
+                break;
+            }
+            let mut buf = [0u8; 4096];
+            let Ok((n, _)) = sock.recv_from(&mut buf) else { break };
+            let Some(vb) = snmp::parse_response_varbind(&buf[..n]) else { break };
+            // Stop once the walk leaves the requested subtree (or is exhausted).
+            if vb.end_of_mib || !vb.oid.starts_with(&root_arcs) {
+                break;
+            }
+            let dotted = vb.oid.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(".");
+            if let Some(value) = vb.value {
+                out.push((dotted, value));
+            }
+            current = vb.oid;
+        }
+        Ok(out)
+    }
+
+    fn netbios_names(&self, host: &str) -> Result<Vec<NbName>, CapError> {
+        let target = (host, 137u16)
+            .to_socket_addrs()
+            .map_err(|e| CapError::BadUrl(format!("{host}: {e}")))?
+            .find(|a| (self.allow)(a.ip()))
+            .ok_or_else(|| CapError::OutOfScope(host.to_string()))?;
+
+        let bind = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let Ok(sock) = UdpSocket::bind(bind) else { return Ok(Vec::new()) };
+        let _ = sock.set_read_timeout(Some(self.timeout));
+        let req = netbios::build_nbstat_request(0x504e); // "PN"
+        if sock.send_to(&req, target).is_err() {
+            return Ok(Vec::new());
+        }
+        let mut buf = [0u8; 2048];
+        match sock.recv_from(&mut buf) {
+            Ok((n, _)) => Ok(netbios::parse_nbstat_response(&buf[..n])),
+            Err(_) => Ok(Vec::new()), // no answer → not NetBIOS-reachable
+        }
     }
 }
 
@@ -540,6 +613,56 @@ mod tests {
         let caps = NetCapabilities::new(|_ip| false, Duration::from_millis(200));
         assert!(matches!(caps.tcp_probe("127.0.0.1", 6379, b"PING\r\n"), Err(CapError::OutOfScope(_))));
         assert!(matches!(caps.smtp_relay_test("127.0.0.1", 25), Err(CapError::OutOfScope(_))));
+    }
+
+    #[test]
+    fn out_of_scope_walk_and_netbios_are_refused() {
+        let caps = NetCapabilities::new(|_ip| false, Duration::from_millis(200));
+        assert!(matches!(
+            caps.snmp_walk("127.0.0.1", "public", "1.3.6.1.2.1.1"),
+            Err(CapError::OutOfScope(_))
+        ));
+        assert!(matches!(caps.netbios_names("127.0.0.1"), Err(CapError::OutOfScope(_))));
+        // A malformed root OID is misuse regardless of scope.
+        let any = NetCapabilities::new(|_ip| true, Duration::from_millis(200));
+        assert!(matches!(any.snmp_walk("127.0.0.1", "public", "nope"), Err(CapError::BadUrl(_))));
+    }
+
+    #[test]
+    fn netbios_names_parses_a_fake_node_status_reply() {
+        use std::net::UdpSocket;
+        // A fake NBSTAT responder on an ephemeral UDP port.
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            if let Ok((_, from)) = server.recv_from(&mut buf) {
+                // Build a one-name response ("NAS" file server).
+                let mut pkt = vec![0x50, 0x4e, 0x84, 0x00];
+                pkt.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0]); // ANCOUNT=1
+                pkt.push(0x20);
+                pkt.extend(std::iter::repeat_n(b'A', 32));
+                pkt.push(0x00);
+                pkt.extend_from_slice(&[0x00, 0x21, 0x00, 0x01, 0, 0, 0, 0, 0, 0]); // TYPE/CLASS/TTL/RDLEN
+                pkt.push(0x01); // num_names
+                let mut name = b"NAS".to_vec();
+                name.resize(15, b' ');
+                pkt.extend(name);
+                pkt.extend_from_slice(&[0x20, 0x00, 0x00]); // suffix 0x20 (server), unique
+                let _ = server.send_to(&pkt, from);
+            }
+        });
+        // netbios_names hard-codes UDP 137; test the parser path by driving the
+        // capability's codec directly against the fake responder's port.
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        sock.send_to(&netbios::build_nbstat_request(0x504e), ("127.0.0.1", port)).unwrap();
+        let mut buf = [0u8; 2048];
+        let (n, _) = sock.recv_from(&mut buf).unwrap();
+        let names = netbios::parse_nbstat_response(&buf[..n]);
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].name, "NAS");
+        assert_eq!(names[0].service(), "file server");
     }
 
     #[test]
