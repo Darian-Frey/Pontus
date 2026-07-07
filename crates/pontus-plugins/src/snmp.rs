@@ -10,7 +10,9 @@ const T_NULL: u8 = 0x05;
 const T_OID: u8 = 0x06;
 const T_SEQ: u8 = 0x30;
 const T_GET: u8 = 0xA0; // GetRequest-PDU
+const T_GETNEXT: u8 = 0xA1; // GetNextRequest-PDU
 const T_RESPONSE: u8 = 0xA2; // GetResponse-PDU
+const T_END_OF_MIB: u8 = 0x82; // endOfMibView exception
 
 /// Encode a BER length (short form, or long form for ≥128).
 fn ber_len(len: usize) -> Vec<u8> {
@@ -85,16 +87,27 @@ pub fn parse_oid(s: &str) -> Option<Vec<u64>> {
     Some(arcs)
 }
 
-/// Encode an SNMP v2c GetRequest for a single OID.
-pub fn encode_get(community: &str, request_id: u32, oid: &[u64]) -> Vec<u8> {
+/// Encode an SNMP v2c request (GET or GET-NEXT) for a single OID.
+fn encode_pdu(pdu_tag: u8, community: &str, request_id: u32, oid: &[u64]) -> Vec<u8> {
     let varbind = tlv(T_SEQ, &[ber_oid(oid), tlv(T_NULL, &[])].concat());
     let varbinds = tlv(T_SEQ, &varbind);
     let pdu = tlv(
-        T_GET,
+        pdu_tag,
         &[ber_int(request_id), ber_int(0), ber_int(0), varbinds].concat(),
     );
     let body = [ber_int(1), tlv(T_OCTET, community.as_bytes()), pdu].concat(); // version 1 = v2c
     tlv(T_SEQ, &body)
+}
+
+/// Encode an SNMP v2c GetRequest for a single OID.
+pub fn encode_get(community: &str, request_id: u32, oid: &[u64]) -> Vec<u8> {
+    encode_pdu(T_GET, community, request_id, oid)
+}
+
+/// Encode an SNMP v2c GetNextRequest — the walk primitive: returns the varbind
+/// lexicographically *after* `oid`, so repeated calls traverse a subtree.
+pub fn encode_getnext(community: &str, request_id: u32, oid: &[u64]) -> Vec<u8> {
+    encode_pdu(T_GETNEXT, community, request_id, oid)
 }
 
 /// A BER cursor.
@@ -138,10 +151,10 @@ fn decode_len(data: &[u8]) -> Option<(usize, usize)> {
     Some((len, 1 + n))
 }
 
-/// Parse an SNMP GetResponse and render the first varbind's value, or `None` if
-/// the response is malformed, carries a non-zero error-status, or the value is a
-/// no-such-object/instance/end-of-mib exception.
-pub fn parse_get_response(pkt: &[u8]) -> Option<String> {
+/// Navigate a GetResponse to its first varbind, returning `(oid_content, vtag,
+/// value)`. `None` if the response is malformed or carries a non-zero
+/// error-status. The OID/value TLV contents are borrowed from `pkt`.
+fn first_varbind(pkt: &[u8]) -> Option<(&[u8], u8, &[u8])> {
     let (tag, body) = Reader { data: pkt }.read()?;
     if tag != T_SEQ {
         return None;
@@ -163,9 +176,58 @@ pub fn parse_get_response(pkt: &[u8]) -> Option<String> {
     let (_, varbinds) = pr.read()?;
     let (_, varbind) = Reader { data: varbinds }.read()?;
     let mut vr = Reader { data: varbind };
-    let _oid = vr.read()?;
+    let (_, oid_content) = vr.read()?;
     let (vtag, value) = vr.read()?;
+    Some((oid_content, vtag, value))
+}
+
+/// Parse an SNMP GetResponse and render the first varbind's value, or `None` if
+/// the response is malformed, carries a non-zero error-status, or the value is a
+/// no-such-object/instance/end-of-mib exception.
+pub fn parse_get_response(pkt: &[u8]) -> Option<String> {
+    let (_oid, vtag, value) = first_varbind(pkt)?;
     render_value(vtag, value)
+}
+
+/// One varbind from a GetNext response, for walking a subtree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkVarbind {
+    /// The returned OID (the one *after* the requested OID) — feed it back to the
+    /// next GetNext to continue the walk.
+    pub oid: Vec<u64>,
+    /// The rendered value, or `None` for a value type we don't render.
+    pub value: Option<String>,
+    /// The agent signalled endOfMibView — the walk is exhausted.
+    pub end_of_mib: bool,
+}
+
+/// Parse a GetNext GetResponse into its returned OID + value, for walking.
+pub fn parse_response_varbind(pkt: &[u8]) -> Option<WalkVarbind> {
+    let (oid_content, vtag, value) = first_varbind(pkt)?;
+    Some(WalkVarbind {
+        oid: decode_oid_arcs(oid_content),
+        value: render_value(vtag, value),
+        end_of_mib: vtag == T_END_OF_MIB,
+    })
+}
+
+/// Decode a BER OID content field into dotted arcs (the inverse of [`ber_oid`]).
+fn decode_oid_arcs(content: &[u8]) -> Vec<u64> {
+    let mut arcs = Vec::new();
+    let mut iter = content.iter();
+    if let Some(&first) = iter.next() {
+        arcs.push((first / 40) as u64);
+        arcs.push((first % 40) as u64);
+    }
+    let mut acc = 0u64;
+    for &b in iter {
+        acc = (acc << 7) | (b & 0x7f) as u64;
+        if b & 0x80 == 0 {
+            arcs.push(acc);
+            acc = 0;
+        }
+    }
+    arcs
 }
 
 fn render_value(tag: u8, value: &[u8]) -> Option<String> {
@@ -178,20 +240,7 @@ fn render_value(tag: u8, value: &[u8]) -> Option<String> {
         }
         T_OID => {
             // Render an OID value back to dotted form (best-effort).
-            let mut arcs = Vec::new();
-            let mut iter = value.iter();
-            if let Some(&first) = iter.next() {
-                arcs.push((first / 40) as u64);
-                arcs.push((first % 40) as u64);
-            }
-            let mut acc = 0u64;
-            for &b in iter {
-                acc = (acc << 7) | (b & 0x7f) as u64;
-                if b & 0x80 == 0 {
-                    arcs.push(acc);
-                    acc = 0;
-                }
-            }
+            let arcs = decode_oid_arcs(value);
             Some(arcs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join("."))
         }
         0x40 => Some(value.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(".")), // IpAddress
@@ -248,6 +297,40 @@ mod tests {
         let pdu2 = tlv(T_RESPONSE, &[ber_int(1), ber_int(0), ber_int(0), vb].concat());
         let msg2 = tlv(T_SEQ, &[ber_int(1), tlv(T_OCTET, b"public"), pdu2].concat());
         assert!(parse_get_response(&msg2).is_none());
+    }
+
+    #[test]
+    fn getnext_encodes_with_the_getnext_tag() {
+        let pkt = encode_getnext("public", 1, &parse_oid("1.3.6.1.2.1.1").unwrap());
+        assert!(pkt.contains(&T_GETNEXT), "GetNext PDU tag 0xA1 present");
+        assert!(!pkt.contains(&T_GET), "not a plain GetRequest");
+    }
+
+    #[test]
+    fn walk_varbind_returns_the_next_oid_and_value() {
+        // A GetNext response: the walk asked for 1.3.6.1.2.1.1.1, the agent
+        // returned the next leaf 1.3.6.1.2.1.1.1.0 = "Test Router".
+        let next = parse_oid("1.3.6.1.2.1.1.1.0").unwrap();
+        let oid = ber_oid(&next);
+        let val = tlv(T_OCTET, b"Test Router");
+        let vb = tlv(T_SEQ, &tlv(T_SEQ, &[oid, val].concat()));
+        let pdu = tlv(T_RESPONSE, &[ber_int(1), ber_int(0), ber_int(0), vb].concat());
+        let msg = tlv(T_SEQ, &[ber_int(1), tlv(T_OCTET, b"public"), pdu].concat());
+
+        let vb = parse_response_varbind(&msg).unwrap();
+        assert_eq!(vb.oid, next, "returns the OID to continue the walk from");
+        assert_eq!(vb.value.as_deref(), Some("Test Router"));
+        assert!(!vb.end_of_mib);
+    }
+
+    #[test]
+    fn walk_varbind_flags_end_of_mib() {
+        let oid = ber_oid(&parse_oid("1.3.6.1.2.1.1.9").unwrap());
+        let end = tlv(T_END_OF_MIB, &[]);
+        let vb = tlv(T_SEQ, &tlv(T_SEQ, &[oid, end].concat()));
+        let pdu = tlv(T_RESPONSE, &[ber_int(1), ber_int(0), ber_int(0), vb].concat());
+        let msg = tlv(T_SEQ, &[ber_int(1), tlv(T_OCTET, b"public"), pdu].concat());
+        assert!(parse_response_varbind(&msg).unwrap().end_of_mib);
     }
 
     #[test]

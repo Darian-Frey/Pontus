@@ -554,15 +554,18 @@ pontus-cli findings                     # see what they recorded
 In the GUI, set the **Plugins** field in the New-scan dialog. Bundled first-party
 plugins live in [crates/pontus-plugins/plugins/](../crates/pontus-plugins/plugins/):
 `cleartext-services`, `exposed-discovery`, `http-header-audit`, `snmp-info`,
-`ssh-hostkey`, `smb-enum`, `unauth-services`, `smtp-open-relay` (see that
-directory's README).
+`ssh-hostkey`, `smb-enum`, `unauth-services`, `smtp-open-relay`, `snmp-walk`,
+`netbios-enum` (see that directory's README).
 
-The last two are the **exposure & misconfiguration checks** (F-045):
-`unauth-services` flags Redis, memcached, Elasticsearch and the Docker Engine API
-answering **without authentication**, and `smtp-open-relay` flags a mail server
+`unauth-services` and `smtp-open-relay` are the **exposure & misconfiguration
+checks** (F-045): the first flags Redis, memcached, Elasticsearch and the Docker
+Engine API answering **without authentication**, the second flags a mail server
 that relays for an external domain (a non-disruptive test — it never sends a
-message). Scan with `--plugins <dir>` and view results with `pontus-cli findings`
-(or GUI Ctrl+F).
+message). `snmp-walk` and `netbios-enum` are the **deeper enumeration** plugins
+(F-046): `snmp-walk` walks the SNMP system group a default community discloses
+(needs `--udp-ports 161`), and `netbios-enum` lists a host's NetBIOS name table
+(needs `--udp-ports 137`). Scan with `--plugins <dir>` and view results with
+`pontus-cli findings` (or GUI Ctrl+F).
 
 ### 7.2 The contract
 
@@ -599,6 +602,10 @@ capabilities — never raw network access. In Lua these are on the `pontus` tabl
   port is shut (a generic scope-checked TCP send/recv for line-protocol checks)
 - `pontus.smtp_relay_test(host, port)` → `{banner, relay_open, detail}` or nil
   (non-disruptive open-relay test — never sends message DATA)
+- `pontus.snmp_walk(host, community, root_oid)` → list of `{oid, value}` (an SNMP
+  v2c GetNext walk of the subtree under `root_oid`)
+- `pontus.netbios_names(host)` → list of `{name, suffix, group, service}` (a
+  host's NetBIOS name table via a node-status query)
 
 Every call is refused if the destination falls outside the scan's scope.
 

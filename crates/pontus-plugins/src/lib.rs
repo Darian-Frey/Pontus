@@ -12,6 +12,7 @@
 pub mod capability;
 pub mod finding;
 pub mod lua;
+mod netbios;
 pub mod plugin;
 mod snmp;
 #[cfg(feature = "python")]
@@ -19,8 +20,10 @@ pub mod python;
 pub mod wasm;
 
 pub use capability::{
-    CapError, HostCapabilities, HttpResponse, NetCapabilities, NoCapabilities, SmbShare, SshHostKey,
+    CapError, HostCapabilities, HttpResponse, NetCapabilities, NoCapabilities, SmbShare, SmtpRelay,
+    SshHostKey,
 };
+pub use netbios::NbName;
 pub use finding::{Finding, Severity, Target, TargetPort};
 pub use lua::LuaRunner;
 pub use plugin::{Language, Plugin, PluginError, PluginHost, PluginRunner, PluginSource};

@@ -46,6 +46,10 @@ capabilities — never raw network access (F-021, D-003). In Lua these live unde
 - `pontus.tcp_probe(host, port, payload)` → the reply as a string, or `nil` when
   the port isn't open. A generic scope-checked TCP send/recv for line-protocol
   checks (e.g. Redis `PING`, memcached `stats`).
+- `pontus.snmp_walk(host, community, root_oid)` → array of `{ oid, value }` — an
+  SNMP v2c GetNext walk of the subtree under `root_oid` (UDP 161).
+- `pontus.netbios_names(host)` → array of `{ name, suffix, group, service }` — a
+  host's NetBIOS name table via a node-status query (UDP 137).
 - `pontus.smtp_relay_test(host, port)` → `{ banner, relay_open, detail }`, or `nil`
   when the host doesn't speak SMTP. Performs the standard **non-disruptive**
   open-relay test (offers an external `RCPT TO:` and observes acceptance — never
@@ -63,6 +67,8 @@ capabilities — never raw network access (F-021, D-003). In Lua these live unde
 | `smb-enum.lua` | SMB ports 445/139 (probes via `pontus.smb_shares`; needs `smbclient`) | shares listable over a null/anonymous session (information disclosure) |
 | `unauth-services.lua` | Redis 6379, memcached 11211, Elasticsearch 9200, Docker API 2375 (probes via `pontus.tcp_probe`/`pontus.http_get`) | data/management services answering **without authentication** (F-045) |
 | `smtp-open-relay.lua` | SMTP 25/587 (probes via `pontus.smtp_relay_test`) | an **open mail relay** — accepts an external recipient for relay (F-045, non-disruptive: never sends DATA) |
+| `snmp-walk.lua` | 161/udp (walks via `pontus.snmp_walk`; scan with `--udp-ports 161`) | deep SNMP enumeration (F-046) — walks the system group + interfaces a default community discloses |
+| `netbios-enum.lua` | 137/udp (probes via `pontus.netbios_names`; scan with `--udp-ports 137`) | a host's NetBIOS name table (F-046) — machine name, workgroup/domain and roles |
 | `telnet.lua`, `telnet.py` | TCP/23 | minimal one-protocol examples of the API |
 
 All signatures are clean-room — derived from public well-known-port/protocol
