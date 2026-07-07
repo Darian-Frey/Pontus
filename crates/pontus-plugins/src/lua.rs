@@ -132,6 +132,38 @@ impl PluginRunner for LuaRunner {
                 })?;
                 pontus.set("smb_shares", smb_shares)?;
 
+                // Generic scope-checked TCP probe (F-045): send optional bytes, get
+                // the reply as a Lua string (nil when the port isn't open).
+                let tcp_probe = scope.create_function(
+                    |lua, (host, port, payload): (String, u16, Option<mlua::String>)| {
+                        let resp = match &payload {
+                            Some(s) => caps.tcp_probe(&host, port, &s.as_bytes()),
+                            None => caps.tcp_probe(&host, port, &[]),
+                        }
+                        .map_err(mlua::Error::external)?;
+                        match resp {
+                            Some(bytes) => Ok(mlua::Value::String(lua.create_string(&bytes)?)),
+                            None => Ok(mlua::Value::Nil),
+                        }
+                    },
+                )?;
+                pontus.set("tcp_probe", tcp_probe)?;
+
+                // Non-disruptive SMTP open-relay test (F-045): nil if not SMTP.
+                let smtp_relay_test = scope.create_function(|lua, (host, port): (String, u16)| {
+                    match caps.smtp_relay_test(&host, port).map_err(mlua::Error::external)? {
+                        Some(r) => {
+                            let t = lua.create_table()?;
+                            t.set("banner", r.banner)?;
+                            t.set("relay_open", r.relay_open)?;
+                            t.set("detail", r.detail)?;
+                            Ok(mlua::Value::Table(t))
+                        }
+                        None => Ok(mlua::Value::Nil),
+                    }
+                })?;
+                pontus.set("smtp_relay_test", smtp_relay_test)?;
+
                 lua.globals().set("pontus", pontus)?;
 
                 let target_val = lua.to_value(target)?;
@@ -365,6 +397,81 @@ mod tests {
 
         // No SMB port observed → nothing probed.
         assert!(h.run_with(&plugin, &Target::new("10.0.0.1").with_port(80, "tcp"), &StubHttp).unwrap().is_empty());
+    }
+
+    // A stub for the F-045 exposure checks: canned tcp_probe / smtp_relay_test
+    // responses keyed off port, so the plugins can be exercised without a network.
+    struct StubExposure;
+    impl HostCapabilities for StubExposure {
+        fn http_get(&self, url: &str) -> Result<HttpResponse, CapError> {
+            // Elasticsearch answers on :9200; Docker on :2375/version.
+            let (status, body) = if url.contains(":9200") {
+                (200, r#"{"cluster_name":"prod","version":{"number":"8.11.0"}}"#)
+            } else if url.contains(":2375") {
+                (200, r#"{"ApiVersion":"1.43","Version":"24.0.7"}"#)
+            } else {
+                (404, "")
+            };
+            Ok(HttpResponse { status, headers: BTreeMap::new(), body: body.to_string() })
+        }
+        fn tcp_probe(&self, _host: &str, port: u16, _payload: &[u8]) -> Result<Option<Vec<u8>>, CapError> {
+            let reply = match port {
+                6379 => Some(b"+PONG\r\n".to_vec()),       // unauthenticated Redis
+                11211 => Some(b"STAT pid 42\r\nEND\r\n".to_vec()), // open memcached
+                _ => None,
+            };
+            Ok(reply)
+        }
+        fn smtp_relay_test(&self, _host: &str, _port: u16) -> Result<Option<crate::capability::SmtpRelay>, CapError> {
+            Ok(Some(crate::capability::SmtpRelay {
+                banner: "220 mail.test ESMTP".into(),
+                relay_open: true,
+                detail: "250 OK".into(),
+            }))
+        }
+    }
+
+    #[test]
+    fn first_party_unauth_services_flags_open_data_services() {
+        let mut h = PluginHost::new();
+        h.register(Box::new(LuaRunner::new()));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/unauth-services.lua");
+        let plugin = Plugin::from_path("unauth-services", Language::Lua, path);
+        let target = Target::new("10.0.0.1")
+            .with_port(6379, "tcp")
+            .with_port(11211, "tcp")
+            .with_port(9200, "tcp")
+            .with_port(2375, "tcp");
+        let findings = h.run_with(&plugin, &target, &StubExposure).unwrap();
+        assert!(findings.iter().any(|f| f.title.contains("Redis") && f.severity == Severity::High));
+        assert!(findings.iter().any(|f| f.title.contains("memcached")));
+        assert!(findings.iter().any(|f| f.title.contains("Elasticsearch")));
+        assert!(findings.iter().any(|f| f.title.contains("Docker") && f.severity == Severity::Critical));
+        assert_eq!(findings.len(), 4, "one finding per exposed service");
+
+        // A host with none of those ports open → nothing probed.
+        assert!(h
+            .run_with(&plugin, &Target::new("10.0.0.1").with_port(80, "tcp"), &StubExposure)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn first_party_smtp_open_relay_flags_an_accepting_server() {
+        let mut h = PluginHost::new();
+        h.register(Box::new(LuaRunner::new()));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/smtp-open-relay.lua");
+        let plugin = Plugin::from_path("smtp-open-relay", Language::Lua, path);
+        let target = Target::new("10.0.0.1").with_port(25, "tcp");
+        let findings = h.run_with(&plugin, &target, &StubExposure).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].title.contains("open relay") && findings[0].severity == Severity::High);
+
+        // No SMTP port observed → nothing probed.
+        assert!(h
+            .run_with(&plugin, &Target::new("10.0.0.1").with_port(80, "tcp"), &StubExposure)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
