@@ -25,6 +25,7 @@ pub mod netinfo;
 pub mod nmap;
 pub mod os;
 pub mod osrecon;
+pub mod passive;
 mod raw;
 pub mod rdns;
 pub mod registry;
