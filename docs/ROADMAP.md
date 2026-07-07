@@ -103,7 +103,7 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 - [x] OS-guess reconciliation across passive/banner/credentialed/SMB/SNMP evidence (F-040)
 - [x] DNS enumeration & hygiene — records, DNSSEC, AXFR & open-resolver checks (F-041)
 - [x] Certificate inventory & expiry monitoring, with a TLS posture grade (F-042)
-- [ ] Certificate-transparency asset discovery (F-043)
+- [x] Certificate-transparency asset discovery (F-043)
 - [x] Availability & latency monitoring (F-044)
 - [ ] Exposure & misconfiguration checks — plugin-driven (F-045)
 - [ ] Deeper service enumeration — SNMP walk, NetBIOS/mDNS/LLDP (F-046)

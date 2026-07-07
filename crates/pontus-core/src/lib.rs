@@ -10,6 +10,7 @@ pub mod alert;
 pub mod asroute;
 pub mod avail;
 pub mod cred;
+pub mod ct;
 pub mod detect;
 pub mod diff;
 pub mod discovery;

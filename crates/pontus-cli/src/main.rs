@@ -272,6 +272,22 @@ enum Command {
         #[arg(long)]
         no_hygiene: bool,
     },
+    /// Discover a domain's hostnames from public certificate-transparency logs
+    /// (F-043) — passive external-attack-surface discovery via crt.sh. Lists the
+    /// names; `--add` seeds in-scope ones into the inventory as assets to scan.
+    Ct {
+        /// Domain to search certificate-transparency logs for.
+        domain: String,
+        /// Add discovered hostnames that resolve into scope as assets (F-007).
+        #[arg(long)]
+        add: bool,
+        /// Authorised scope for `--add` (F-007). Defaults to the domain's own
+        /// resolved address(es), so only apex-co-located names are added.
+        #[arg(long = "scope", value_name = "CIDR|IP")]
+        scope: Vec<String>,
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+    },
     /// Gather installed-package inventory from a host over SSH with user-supplied
     /// credentials (F-022). Scope-enforced; records packages against the asset.
     SshInventory(SshInventoryArgs),
@@ -573,6 +589,7 @@ async fn main() -> ExitCode {
         }
         Command::Tls(args) => run_tls(args),
         Command::Http(args) => run_http(args),
+        Command::Ct { domain, add, scope, db } => run_ct(&domain, add, scope, &db),
         Command::Dns { domain, server, scope, timeout_s, no_hygiene } => {
             run_dns(&domain, server, scope, timeout_s, no_hygiene)
         }
@@ -1870,6 +1887,85 @@ fn print_dns_records(domain: &str, recs: &pontus_core::dns::DnsRecords) {
     if let Some(soa) = &recs.soa {
         println!("  {:<5} {soa}", "SOA");
     }
+}
+
+/// Certificate-transparency asset discovery (F-043): list a domain's hostnames
+/// from CT logs and, with `--add`, seed the in-scope ones into the inventory.
+fn run_ct(
+    domain: &str,
+    add: bool,
+    scope_specs: Vec<String>,
+    db: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeSet;
+    use std::net::{IpAddr, ToSocketAddrs};
+
+    let hosts = pontus_core::ct::discover(domain)?;
+    if hosts.is_empty() {
+        println!("ct: no certificate-transparency records found for {domain}");
+        return Ok(());
+    }
+    println!("ct: {} hostname(s) in certificate-transparency logs for {domain}:", hosts.len());
+
+    // Resolve each discovered hostname to its address(es) (also used for --add).
+    let resolve = |host: &str| -> Vec<IpAddr> {
+        (host, 0u16)
+            .to_socket_addrs()
+            .map(|it| it.map(|sa| sa.ip()).collect::<BTreeSet<_>>().into_iter().collect())
+            .unwrap_or_default()
+    };
+
+    if !add {
+        for h in &hosts {
+            let ips = resolve(h);
+            let addrs = if ips.is_empty() {
+                "(does not resolve)".to_string()
+            } else {
+                ips.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")
+            };
+            println!("  {h}  →  {addrs}");
+        }
+        println!("\nre-run with --add [--scope …] to seed in-scope names into the inventory");
+        return Ok(());
+    }
+
+    // --add: default scope to the domain's own resolved address(es), so only names
+    // co-located with the apex are claimed unless a wider --scope is given (F-007).
+    let scope_specs = if scope_specs.is_empty() {
+        let apex = resolve(domain);
+        if apex.is_empty() {
+            return Err("cannot default scope: the domain itself does not resolve — pass --scope".into());
+        }
+        apex.iter().map(|i| i.to_string()).collect()
+    } else {
+        scope_specs
+    };
+    let scope = Scope::parse(&scope_specs)?;
+
+    let store = Store::open(db)?;
+    let (mut added, mut skipped, mut unresolved) = (0u64, 0u64, 0u64);
+    for h in &hosts {
+        let ips = resolve(h);
+        if ips.is_empty() {
+            println!("  {h}  →  (does not resolve) — skipped");
+            unresolved += 1;
+            continue;
+        }
+        // Seed if any resolved address is in scope; anchor the asset on that IP.
+        let Some(&ip) = ips.iter().find(|ip| scope.contains(**ip)) else {
+            println!("  {h}  →  {} — out of scope, skipped", ips[0]);
+            skipped += 1;
+            continue;
+        };
+        let sig = IdentitySignals { hostname: Some(h.clone()), ip: Some(ip), ..Default::default() };
+        let (asset_id, created) = store.seed_asset(&sig)?;
+        println!("  {h}  →  {ip}  — {} asset {asset_id}", if created { "added" } else { "matched" });
+        added += 1;
+    }
+    println!(
+        "\nseeded {added} in-scope host(s); {skipped} out-of-scope, {unresolved} unresolved (scan them to observe)"
+    );
+    Ok(())
 }
 
 fn run_tls(args: TlsArgs) -> Result<(), Box<dyn std::error::Error>> {

@@ -525,3 +525,32 @@ fn os_signals_reconcile_per_asset_credentialed_over_passive() {
         .unwrap();
     assert_eq!(store.os_signals_for_asset(asset).unwrap().len(), 2, "still one row per source");
 }
+
+#[test]
+fn seed_asset_creates_without_observation_and_dedups() {
+    // F-043: seeding a discovered hostname creates a durable asset with no
+    // observation, and re-seeding the same identity matches it rather than forking.
+    use pontus_core::IdentitySignals;
+
+    let store = Store::open_in_memory().unwrap();
+    let sig = IdentitySignals {
+        hostname: Some("www.example.com".into()),
+        ip: Some("203.0.113.10".parse().unwrap()),
+        ..Default::default()
+    };
+
+    let (id, created) = store.seed_asset(&sig).unwrap();
+    assert!(created, "first seed creates the asset");
+    assert_eq!(store.observation_count().unwrap(), 0, "seeding writes no observation");
+
+    // Re-seeding the same hostname matches the existing asset (C-003), no fork.
+    let (id2, created2) = store.seed_asset(&sig).unwrap();
+    assert_eq!(id2, id, "same identity resolves to the same asset");
+    assert!(!created2, "no new asset on re-seed");
+    assert_eq!(store.asset_count().unwrap(), 1);
+
+    // The seeded asset appears in the inventory with zero observations.
+    let assets = store.list_assets().unwrap();
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].observations, 0);
+}
