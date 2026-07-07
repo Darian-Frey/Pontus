@@ -2,6 +2,7 @@
 #include "availabilitydialog.h"
 #include "certsdialog.h"
 #include "commandpalette.h"
+#include "tooldialog.h"
 #include "diffdialog.h"
 #include "findingsdialog.h"
 #include "registrydialog.h"
@@ -288,6 +289,18 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(newScanAct, &QAction::triggered, this, &MainWindow::onNewScan);
     QAction* deepScanAct = scanMenu->addAction(QStringLiteral("&Deep scan…"));
     connect(deepScanAct, &QAction::triggered, this, &MainWindow::onDeepScan);
+    scanMenu->addSeparator();
+    QAction* listenAct = scanMenu->addAction(QStringLiteral("&Passive listen…"));
+    connect(listenAct, &QAction::triggered, this, &MainWindow::onPassiveListen);
+    QAction* ctAct = scanMenu->addAction(QStringLiteral("&Certificate-transparency discovery…"));
+    connect(ctAct, &QAction::triggered, this, &MainWindow::onCtDiscovery);
+
+    // Read-only network diagnostics that shell out to the CLI (F-039/F-041).
+    QMenu* toolsMenu = menuBar()->addMenu(QStringLiteral("&Tools"));
+    QAction* traceAct = toolsMenu->addAction(QStringLiteral("&Traceroute…"));
+    connect(traceAct, &QAction::triggered, this, &MainWindow::onTraceroute);
+    QAction* dnsAct = toolsMenu->addAction(QStringLiteral("&DNS hygiene…"));
+    connect(dnsAct, &QAction::triggered, this, &MainWindow::onDnsHygiene);
 
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
     QAction* paletteAct = viewMenu->addAction(QStringLiteral("&Command palette…"));
@@ -621,6 +634,122 @@ void MainWindow::onDeepScan() {
     }
 }
 
+void MainWindow::onPassiveListen() {
+    // Passive host discovery (F-047): listen for mDNS/SSDP announcements and seed
+    // in-scope announcers as assets. Shells out to `pontus-cli listen --add`.
+    const QString db = client_.isOpen() ? client_.dbPath() : QStringLiteral("pontus.db");
+    ToolDialog dialog(
+        QStringLiteral("Passive listen"), findPontusCli(),
+        QStringLiteral("Listen-only discovery: joins the mDNS/SSDP multicast groups and seeds the "
+                       "hosts that announce themselves (scope defaults to your local subnets). No "
+                       "active scan — near-zero packets sent (F-047, D-013)."),
+        {
+            {QStringLiteral("duration"), QStringLiteral("Duration"), QStringLiteral("e.g. 30s, 2m"),
+             QStringLiteral("30s"), true},
+            {QStringLiteral("scope"), QStringLiteral("Scope"),
+             QStringLiteral("optional — defaults to your local subnets"), QString(), false},
+            {QStringLiteral("db"), QStringLiteral("Database"), QString(), db, true},
+        },
+        [](const QMap<QString, QString>& v) {
+            QStringList args{QStringLiteral("listen"), QStringLiteral("--duration"),
+                             v.value(QStringLiteral("duration")), QStringLiteral("--add"),
+                             QStringLiteral("--db"), v.value(QStringLiteral("db"))};
+            if (!v.value(QStringLiteral("scope")).isEmpty()) {
+                args << QStringLiteral("--scope") << v.value(QStringLiteral("scope"));
+            }
+            return args;
+        },
+        QStringLiteral("Listen"), /*mutatesStore=*/true, this);
+    dialog.exec();
+    if (!dialog.mutatedDatabase().isEmpty()) {
+        openDatabase(dialog.mutatedDatabase());
+    }
+}
+
+void MainWindow::onCtDiscovery() {
+    // Certificate-transparency discovery (F-043): seed a domain's CT-logged
+    // hostnames that resolve into scope. Shells out to `pontus-cli ct --add`.
+    const QString db = client_.isOpen() ? client_.dbPath() : QStringLiteral("pontus.db");
+    ToolDialog dialog(
+        QStringLiteral("Certificate-transparency discovery"), findPontusCli(),
+        QStringLiteral("Discovers a domain's hostnames from public certificate-transparency logs "
+                       "(crt.sh) and seeds the in-scope ones as assets to scan later. Sends no "
+                       "packet to the target (F-043)."),
+        {
+            {QStringLiteral("domain"), QStringLiteral("Domain"), QStringLiteral("e.g. example.com"),
+             QString(), true},
+            {QStringLiteral("scope"), QStringLiteral("Scope"),
+             QStringLiteral("optional — defaults to the domain's own address(es)"), QString(), false},
+            {QStringLiteral("db"), QStringLiteral("Database"), QString(), db, true},
+        },
+        [](const QMap<QString, QString>& v) {
+            QStringList args{QStringLiteral("ct"), v.value(QStringLiteral("domain")),
+                             QStringLiteral("--add"), QStringLiteral("--db"),
+                             v.value(QStringLiteral("db"))};
+            if (!v.value(QStringLiteral("scope")).isEmpty()) {
+                args << QStringLiteral("--scope") << v.value(QStringLiteral("scope"));
+            }
+            return args;
+        },
+        QStringLiteral("Discover"), /*mutatesStore=*/true, this);
+    dialog.exec();
+    if (!dialog.mutatedDatabase().isEmpty()) {
+        openDatabase(dialog.mutatedDatabase());
+    }
+}
+
+void MainWindow::onTraceroute() {
+    // Standalone traceroute with per-hop RTTs + AS-path (F-039). Read-only.
+    ToolDialog dialog(
+        QStringLiteral("Traceroute"), findPontusCli(),
+        QStringLiteral("Traces the network path to a host with per-hop round-trip times and the "
+                       "AS/owner of each responding hop. Scope-enforced (defaults to the target)."),
+        {
+            {QStringLiteral("target"), QStringLiteral("Target"),
+             QStringLiteral("host, IP or URL — IPv4/IPv6"), QString(), true},
+            {QStringLiteral("scope"), QStringLiteral("Scope"),
+             QStringLiteral("optional — defaults to the target"), QString(), false},
+        },
+        [](const QMap<QString, QString>& v) {
+            QStringList args{QStringLiteral("traceroute"), v.value(QStringLiteral("target"))};
+            if (!v.value(QStringLiteral("scope")).isEmpty()) {
+                args << QStringLiteral("--scope") << v.value(QStringLiteral("scope"));
+            }
+            return args;
+        },
+        QStringLiteral("Trace"), /*mutatesStore=*/false, this);
+    dialog.exec();
+}
+
+void MainWindow::onDnsHygiene() {
+    // DNS enumeration + hygiene checks (F-041). Read-only.
+    ToolDialog dialog(
+        QStringLiteral("DNS hygiene"), findPontusCli(),
+        QStringLiteral("Enumerates a domain's records + DNSSEC status, then checks its nameservers "
+                       "for a zone-transfer (AXFR) or open-resolver misconfiguration. The probed "
+                       "servers are scope-enforced (F-041)."),
+        {
+            {QStringLiteral("domain"), QStringLiteral("Domain"), QStringLiteral("e.g. example.com"),
+             QString(), true},
+            {QStringLiteral("server"), QStringLiteral("Server"),
+             QStringLiteral("optional — a specific DNS server to query/probe"), QString(), false},
+            {QStringLiteral("scope"), QStringLiteral("Scope"),
+             QStringLiteral("optional — defaults to the domain's nameservers"), QString(), false},
+        },
+        [](const QMap<QString, QString>& v) {
+            QStringList args{QStringLiteral("dns"), v.value(QStringLiteral("domain"))};
+            if (!v.value(QStringLiteral("server")).isEmpty()) {
+                args << QStringLiteral("--server") << v.value(QStringLiteral("server"));
+            }
+            if (!v.value(QStringLiteral("scope")).isEmpty()) {
+                args << QStringLiteral("--scope") << v.value(QStringLiteral("scope"));
+            }
+            return args;
+        },
+        QStringLiteral("Check"), /*mutatesStore=*/false, this);
+    dialog.exec();
+}
+
 void MainWindow::onDiff() {
     if (!client_.isOpen()) {
         statusBar()->showMessage(QStringLiteral("Open a database first."));
@@ -704,6 +833,11 @@ void MainWindow::onCommandPalette() {
 
     // Actions.
     add(QStringLiteral("New scan…"), QStringLiteral("action"), [this] { onNewScan(); });
+    add(QStringLiteral("Deep scan…"), QStringLiteral("action"), [this] { onDeepScan(); });
+    add(QStringLiteral("Passive listen…"), QStringLiteral("action"), [this] { onPassiveListen(); });
+    add(QStringLiteral("Certificate-transparency discovery…"), QStringLiteral("action"), [this] { onCtDiscovery(); });
+    add(QStringLiteral("Traceroute…"), QStringLiteral("action"), [this] { onTraceroute(); });
+    add(QStringLiteral("DNS hygiene…"), QStringLiteral("action"), [this] { onDnsHygiene(); });
     add(QStringLiteral("Open database…"), QStringLiteral("action"), [this] { onOpen(); });
     add(QStringLiteral("Refresh"), QStringLiteral("action"), [this] { onRefresh(); });
     add(QStringLiteral("Export latest scan…"), QStringLiteral("action"), [this] { onExport(); });

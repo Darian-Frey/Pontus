@@ -37,6 +37,10 @@ private slots:
     void onRefresh();
     void onNewScan();
     void onDeepScan();
+    void onPassiveListen();
+    void onCtDiscovery();
+    void onTraceroute();
+    void onDnsHygiene();
     void onDiff();
     void onHeatmap();
     void onTopology();
