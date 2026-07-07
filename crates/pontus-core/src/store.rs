@@ -558,6 +558,20 @@ impl Store {
         Ok(asset_id)
     }
 
+    /// Seed a durable asset from identity signals without recording an observation
+    /// (F-043). Used by certificate-transparency discovery to add a known hostname
+    /// to the inventory as a name to scan later — it resolves (or creates) the
+    /// asset via the identity hierarchy (C-003) and returns its id, but writes no
+    /// scan/observation, so a seeded asset stays observation-free until first
+    /// scanned. Returns whether a new asset was created.
+    pub fn seed_asset(&self, sig: &IdentitySignals) -> Result<(i64, bool)> {
+        let now = Utc::now().to_rfc3339();
+        let before = self.asset_count()?;
+        let asset_id = identity::resolve(&self.conn, sig, &now)?;
+        let created = self.asset_count()? > before;
+        Ok((asset_id, created))
+    }
+
     pub fn asset_count(&self) -> Result<i64> {
         Ok(self.conn.query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))?)
     }

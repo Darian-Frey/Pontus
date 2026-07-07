@@ -255,6 +255,24 @@ with a scan like `pontus-cli scan <host> --ports 443,8443 --inspect`; a TLS 1.3-
 server encrypts its certificate, so its expiry may be blank. For continuous expiry
 alerting, see the daemon's `[cert_expiry]` section (§5).
 
+**Certificate-transparency discovery — `ct`**
+
+```bash
+pontus-cli ct example.com                       # list the domain's CT-logged hostnames
+pontus-cli ct example.com --add                 # seed apex-co-located names as assets
+pontus-cli ct example.com --add --scope 203.0.113.0/24   # widen what counts as in-scope
+```
+
+Discovers a domain's hostnames and subdomains from **public certificate-transparency
+logs** (crt.sh) — passive external-attack-surface mapping that sends no packet to
+the target. Each discovered name is resolved to its address(es). With `--add`, the
+names that resolve **into scope** are seeded into the inventory as assets (with no
+observation) so you can scan them later; scope defaults to the domain's own
+resolved address(es), so only names co-located with the apex are added unless you
+pass a wider `--scope`. Adding is idempotent — re-running matches existing assets
+rather than duplicating them. (crt.sh's JSON export is often overloaded; the
+command retries transient failures and otherwise reports a clear error.)
+
 ### 3.5 Enrichment — `enrich`
 
 ```bash
