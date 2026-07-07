@@ -398,7 +398,13 @@ privileged CLI so GUI-launched scans have raw-socket access). The GUI opens a st
   TCP/UDP ports, top-ports, detector, assess-vulns, deep-inspect, a **Plugins**
   directory, and live output. Scan profiles are saveable (persisted via QSettings).
   *Deep scan…* opens the same dialog in deep mode (F-038) — the full battery
-  against one host.
+  against one host. *Passive listen…* (F-047) and *Certificate-transparency
+  discovery…* (F-043) are the passive discovery actions — they seed in-scope hosts
+  as assets (from mDNS/SSDP announcements, or a domain's CT logs) and refresh the
+  inventory when they finish.
+- **Tools** — read-only network diagnostics that shell out to the CLI: *Traceroute…*
+  (F-039 — per-hop RTTs + AS-path) and *DNS hygiene…* (F-041 — records, DNSSEC,
+  AXFR & open-resolver checks). Each opens a small form with live output.
 - **View**
   - *Command palette…* (Ctrl+Shift+P) — a keyboard-driven launcher: type to filter,
     Up/Down to move, Enter to run. Reaches every action, view and saved filter, plus
