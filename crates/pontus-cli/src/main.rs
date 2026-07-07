@@ -288,6 +288,23 @@ enum Command {
         #[arg(long, default_value = "pontus.db")]
         db: String,
     },
+    /// Passively discover hosts from their self-announcements (F-047, D-013) —
+    /// listen-only on mDNS/SSDP for a window; no active scan. `--add` seeds
+    /// in-scope announcers as assets (scope defaults to your local subnets).
+    Listen {
+        /// How long to listen (e.g. 30s, 2m). Default 30s.
+        #[arg(long, default_value = "30s")]
+        duration: String,
+        /// Seed discovered in-scope hosts into the inventory as assets.
+        #[arg(long)]
+        add: bool,
+        /// Authorised scope for `--add` (F-007). Defaults to the machine's own
+        /// non-loopback subnets.
+        #[arg(long = "scope", value_name = "CIDR|IP")]
+        scope: Vec<String>,
+        #[arg(long, default_value = "pontus.db")]
+        db: String,
+    },
     /// Gather installed-package inventory from a host over SSH with user-supplied
     /// credentials (F-022). Scope-enforced; records packages against the asset.
     SshInventory(SshInventoryArgs),
@@ -590,6 +607,7 @@ async fn main() -> ExitCode {
         Command::Tls(args) => run_tls(args),
         Command::Http(args) => run_http(args),
         Command::Ct { domain, add, scope, db } => run_ct(&domain, add, scope, &db),
+        Command::Listen { duration, add, scope, db } => run_listen(&duration, add, scope, &db),
         Command::Dns { domain, server, scope, timeout_s, no_hygiene } => {
             run_dns(&domain, server, scope, timeout_s, no_hygiene)
         }
@@ -1966,6 +1984,102 @@ fn run_ct(
         "\nseeded {added} in-scope host(s); {skipped} out-of-scope, {unresolved} unresolved (scan them to observe)"
     );
     Ok(())
+}
+
+/// Parse a short human duration (`30s`, `2m`, `1h`, or a bare number of seconds).
+fn parse_listen_duration(s: &str) -> Result<Duration, String> {
+    let s = s.trim();
+    let (num, mult) = match s.chars().last() {
+        Some('s') => (&s[..s.len() - 1], 1),
+        Some('m') => (&s[..s.len() - 1], 60),
+        Some('h') => (&s[..s.len() - 1], 3600),
+        Some(c) if c.is_ascii_digit() => (s, 1),
+        _ => return Err(format!("bad duration {s:?} (use 30s / 2m / 1h)")),
+    };
+    let n: u64 = num.trim().parse().map_err(|_| format!("bad duration {s:?}"))?;
+    if n == 0 {
+        return Err("duration must be > 0".into());
+    }
+    Ok(Duration::from_secs(n * mult))
+}
+
+/// Passive host discovery (F-047, D-013): listen for mDNS/SSDP self-announcements
+/// and, with `--add`, seed the in-scope announcers as assets.
+fn run_listen(
+    duration: &str,
+    add: bool,
+    scope_specs: Vec<String>,
+    db: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let window = parse_listen_duration(duration)?;
+
+    // Build the seeding scope up front (so a bad scope fails before we listen):
+    // explicit --scope, else the machine's own non-loopback subnets.
+    let scope = if add {
+        let specs = if scope_specs.is_empty() { local_subnets() } else { scope_specs };
+        if specs.is_empty() {
+            return Err("no local subnets found for the default scope — pass --scope".into());
+        }
+        println!("scope (for --add): {}", specs.join(", "));
+        Some(Scope::parse(&specs)?)
+    } else {
+        None
+    };
+
+    println!("listening for host announcements (mDNS/SSDP) for {}s ...", window.as_secs());
+    let sightings = pontus_core::passive::listen(window);
+    if sightings.is_empty() {
+        println!("no host announcements heard");
+        return Ok(());
+    }
+    println!("heard {} announcing host(s):", sightings.len());
+
+    let store = if add { Some(Store::open(db)?) } else { None };
+    let (mut seeded, mut skipped) = (0u64, 0u64);
+    for s in &sightings {
+        let via = s.protocols.join("+");
+        let name = s.hostname.as_deref().unwrap_or("-");
+        let info = s.info.as_deref().unwrap_or("");
+        println!("  {}  {:<24}  [{via}]  {info}", s.ip, name);
+
+        if let (Some(store), Some(scope)) = (&store, &scope) {
+            if !scope.contains(s.ip) {
+                skipped += 1;
+                continue;
+            }
+            let sig = IdentitySignals {
+                hostname: s.hostname.clone(),
+                ip: Some(s.ip),
+                ..Default::default()
+            };
+            let (_id, created) = store.seed_asset(&sig)?;
+            if created {
+                seeded += 1;
+            }
+        }
+    }
+    if add {
+        println!("\nseeded {seeded} new in-scope asset(s); {skipped} out-of-scope announcer(s) skipped");
+    } else {
+        println!("\nre-run with --add [--scope …] to seed in-scope announcers into the inventory");
+    }
+    Ok(())
+}
+
+/// The machine's own non-loopback subnets as CIDR strings, for the default
+/// passive-discovery scope.
+fn local_subnets() -> Vec<String> {
+    let mut specs = Vec::new();
+    let cfg = pontus_core::netinfo::local_config();
+    for iface in &cfg.interfaces {
+        if iface.loopback {
+            continue;
+        }
+        for addr in &iface.addrs {
+            specs.push(format!("{}/{}", addr.ip, addr.prefix));
+        }
+    }
+    specs
 }
 
 fn run_tls(args: TlsArgs) -> Result<(), Box<dyn std::error::Error>> {

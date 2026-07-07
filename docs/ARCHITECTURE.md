@@ -335,3 +335,25 @@ Status vocabulary: Proposed | Accepted | Superseded by D-NNN | Deprecated.
 **Consequences.** Pontus can flag deprecated protocols, weak ciphers, and expired/self-signed/weak certificates with no C dependency, keeping the engine pure-Rust and Windows-friendly. Live-verified against badssl.com (expired, self-signed, 3DES-accepting endpoints). Cost: we maintain a little TLS wire parsing, and a **TLS 1.3-only** server encrypts its `Certificate`, so cert capture needs the server to also speak ≤1.2 (IMP follow-up); deep crypto validation (chain building, OCSP/CT) is out of scope for this cut.
 
 **Reversal conditions.** If the wire parser becomes a maintenance burden, or we need full TLS 1.3 cert capture / chain validation / OCSP, adopt `rustls` (with a pure-Rust-friendly provider) for the *handshake and cert capture* while keeping the hand-rolled prober for the legacy-protocol/weak-cipher enumeration rustls cannot perform.
+
+### D-013 Passive discovery is announce-listening, not packet capture
+
+**Decided:** 2026-07-07 · **Recorded:** 2026-07-07
+**Status:** Accepted
+**Authors:** Shane Hartley (architect); Claude (proposal)
+**Related:** F-047, F-001, D-007, C-003; the "not a packet-capture / IDS suite" non-goal (VISION.md)
+
+**Context.** F-047 proposes a listen-only discovery mode that inventories hosts from the announcements they broadcast (mDNS, SSDP, NetBIOS, ARP) with near-zero packets sent — valuable on sensitive networks where active scanning is unwelcome. But *listening to the network* brushes against a stated non-goal: Pontus is "not a packet-capture / IDS suite" (not Wireshark or Suricata). Before building, the boundary must be drawn explicitly, or the feature quietly erodes the non-goal.
+
+**Options.**
+- **A. Don't build.** Keep discovery strictly active (F-001). Safest against the non-goal, but forgoes a genuinely useful low-noise mode and the reversal clause anticipates this.
+- **B. Announce-listening only.** Listen for the *self-announcement* protocols Pontus already understands (mDNS on 224.0.0.251:5353, SSDP on 239.255.255.250:1900; ARP/NetBIOS where privilege allows), on their well-known multicast/broadcast groups, for a bounded window — extracting only *host existence and self-declared name/service* to seed assets. No promiscuous mode, no general capture, no inspection of third-party unicast traffic or payloads beyond the discovery protocols. *Chosen* (user decision, 2026-07-07).
+- **C. General passive capture.** A libpcap-style tap over all traffic. Clearly the non-goal; rejected.
+
+**Decision.** Implement F-047 as **Option B**. The passive listener joins the discovery protocols' own multicast groups and reads only what hosts *broadcast about themselves*, for an operator-set duration, then seeds in-scope hosts as assets (identity resolution + `store::seed_asset`, like F-043's `ct --add`; scope-enforced, F-007). The socket is **not** put in promiscuous mode; Pontus never captures unicast traffic between other hosts, and never inspects payloads beyond the announce protocols it parses. This is discovery-by-listening — the passive dual of the active discovery in F-001 — not traffic capture.
+
+**The boundary (load-bearing).** Passive discovery MAY: join the standard mDNS/SSDP/NetBIOS/ARP announce groups; record source IP, self-declared hostname, and advertised service/device type. It MUST NOT: enable promiscuous/monitor mode; capture or store traffic not addressed to those discovery groups; reconstruct flows or inspect application payloads; or act on traffic between third parties. If a future request needs any of the "must not" list, that is a new decision, not an extension of this one.
+
+**Consequences.** Pontus gains an ultra-low-noise discovery mode for sensitive networks, reusing the asset model and scope enforcement. The unprivileged multicast listeners (mDNS/SSDP) work without `CAP_NET_RAW`; ARP/NetBIOS announce-listening (which needs a raw socket / a privileged bind) is a natural later addition under the same boundary. Cost: a little multicast/socket plumbing and a minimal mDNS/SSDP parser.
+
+**Reversal conditions.** Withdraw F-047 if the boundary can't be held — e.g. if useful passive discovery is found to require promiscuous capture or payload inspection, or if the listeners in practice ingest traffic beyond host self-announcements. In that case discovery reverts to active-only (F-001).

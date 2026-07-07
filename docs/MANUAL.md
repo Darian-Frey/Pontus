@@ -273,6 +273,24 @@ pass a wider `--scope`. Adding is idempotent — re-running matches existing ass
 rather than duplicating them. (crt.sh's JSON export is often overloaded; the
 command retries transient failures and otherwise reports a clear error.)
 
+**Passive discovery — `listen`**
+
+```bash
+pontus-cli listen --duration 30s          # listen for mDNS/SSDP announcements, print
+pontus-cli listen --add                   # also seed in-scope announcers as assets
+pontus-cli listen --add --scope 10.0.0.0/24   # constrain what gets seeded
+```
+
+A **listen-only** discovery mode (F-047): it joins the mDNS (224.0.0.251:5353) and
+SSDP (239.255.255.250:1900) multicast groups for the window and reports the hosts
+that announce *themselves* — their name (mDNS) and device/server string (SSDP) —
+sending near-zero packets. With `--add`, in-scope announcers are seeded into the
+inventory as assets (scope defaults to your own non-loopback subnets). It is
+**not** a packet sniffer: the sockets are not promiscuous, only the discovery
+groups are joined, and nothing beyond a host's self-announcement is read (the
+boundary is set by decision D-013). Runs unprivileged and coexists with a running
+avahi/Bonjour daemon.
+
 ### 3.5 Enrichment — `enrich`
 
 ```bash

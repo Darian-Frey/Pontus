@@ -95,7 +95,7 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 ## Phase 6 — Network hygiene toolkit
 
 **Goal:** Broaden Pontus from "scan + inventory + risk" into a full network-hygiene toolkit — deeper single-host analysis, DNS/TLS/config posture, and continuous availability — without crossing the non-goals (no exploitation, no credential cracking, no packet-capture/IDS) or the clean-room line (C-001).
-**Status:** In progress
+**Status:** Complete
 **Features delivered:** F-038, F-039, F-040, F-041, F-042, F-043, F-044, F-045, F-046, F-047
 **Deliverables:**
 - [x] Targeted deep scan — one-target "everything on" preset (F-038)
@@ -107,7 +107,7 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 - [x] Availability & latency monitoring (F-044)
 - [x] Exposure & misconfiguration checks — plugin-driven (F-045)
 - [x] Deeper service enumeration — SNMP walk, NetBIOS (mDNS/LLDP follow-ups) (F-046)
-- [ ] Passive host discovery — pending a D-NNN decision on the packet-capture boundary (F-047)
+- [x] Passive host discovery — mDNS/SSDP announce-listening, ratified by D-013 (F-047)
 
 **Acceptance:** a single scoped target yields one rich deep-scan observation; a traceroute prints hops with latency and AS/owner over IPv4 and IPv6; an asset with conflicting OS signals shows one reconciled guess with evidence; a misconfigured DNS server is flagged (AXFR/open resolver); certificates are inventoried with expiry alerts; and exposure checks surface unauthenticated management services — all scope-enforced and clean-room.
 
