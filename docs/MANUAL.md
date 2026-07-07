@@ -554,7 +554,15 @@ pontus-cli findings                     # see what they recorded
 In the GUI, set the **Plugins** field in the New-scan dialog. Bundled first-party
 plugins live in [crates/pontus-plugins/plugins/](../crates/pontus-plugins/plugins/):
 `cleartext-services`, `exposed-discovery`, `http-header-audit`, `snmp-info`,
-`ssh-hostkey`, `smb-enum` (see that directory's README).
+`ssh-hostkey`, `smb-enum`, `unauth-services`, `smtp-open-relay` (see that
+directory's README).
+
+The last two are the **exposure & misconfiguration checks** (F-045):
+`unauth-services` flags Redis, memcached, Elasticsearch and the Docker Engine API
+answering **without authentication**, and `smtp-open-relay` flags a mail server
+that relays for an external domain (a non-disruptive test — it never sends a
+message). Scan with `--plugins <dir>` and view results with `pontus-cli findings`
+(or GUI Ctrl+F).
 
 ### 7.2 The contract
 
@@ -587,6 +595,10 @@ capabilities — never raw network access. In Lua these are on the `pontus` tabl
 - `pontus.snmp_get(host, community, oid)` → value or nil
 - `pontus.ssh_hostkey(host, port)` → list of `{algo, bits, fingerprint}`
 - `pontus.smb_shares(host)` → list of `{kind, name, comment}`
+- `pontus.tcp_probe(host, port, payload)` → the reply as a string, or nil if the
+  port is shut (a generic scope-checked TCP send/recv for line-protocol checks)
+- `pontus.smtp_relay_test(host, port)` → `{banner, relay_open, detail}` or nil
+  (non-disruptive open-relay test — never sends message DATA)
 
 Every call is refused if the destination falls outside the scan's scope.
 

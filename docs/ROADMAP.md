@@ -105,7 +105,7 @@ Phases group features from [VISION.md](VISION.md). The ordering reflects D-006 (
 - [x] Certificate inventory & expiry monitoring, with a TLS posture grade (F-042)
 - [x] Certificate-transparency asset discovery (F-043)
 - [x] Availability & latency monitoring (F-044)
-- [ ] Exposure & misconfiguration checks — plugin-driven (F-045)
+- [x] Exposure & misconfiguration checks — plugin-driven (F-045)
 - [ ] Deeper service enumeration — SNMP walk, NetBIOS/mDNS/LLDP (F-046)
 - [ ] Passive host discovery — pending a D-NNN decision on the packet-capture boundary (F-047)
 

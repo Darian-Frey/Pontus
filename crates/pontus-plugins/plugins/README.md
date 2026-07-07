@@ -39,6 +39,17 @@ capabilities — never raw network access (F-021, D-003). In Lua these live unde
   The host refuses any URL whose host resolves outside the scan's scope, so a
   plugin can only reach hosts already authorised for the scan. Wrap calls in
   `pcall` so one unreachable endpoint doesn't abort the plugin.
+- `pontus.snmp_get(host, community, oid)` → value string, or `nil` when there's no
+  answer (SNMP v2c GET over UDP 161).
+- `pontus.ssh_hostkey(host, port)` / `pontus.smb_shares(host)` → arrays (shell out
+  to the user's `ssh-keyscan`/`ssh-keygen` and `smbclient`).
+- `pontus.tcp_probe(host, port, payload)` → the reply as a string, or `nil` when
+  the port isn't open. A generic scope-checked TCP send/recv for line-protocol
+  checks (e.g. Redis `PING`, memcached `stats`).
+- `pontus.smtp_relay_test(host, port)` → `{ banner, relay_open, detail }`, or `nil`
+  when the host doesn't speak SMTP. Performs the standard **non-disruptive**
+  open-relay test (offers an external `RCPT TO:` and observes acceptance — never
+  sends message DATA).
 
 ## Included
 
@@ -50,6 +61,8 @@ capabilities — never raw network access (F-021, D-003). In Lua these live unde
 | `snmp-info.lua` | 161/udp (probes via `pontus.snmp_get`; scan with `--udp-ports 161`) | SNMP readable with a default community (`public`/`private`) and the system info it discloses |
 | `ssh-hostkey.lua` | SSH ports (probes via `pontus.ssh_hostkey`; needs `ssh-keyscan`/`ssh-keygen`) | each host key (algo/bits/SHA-256 fingerprint) and weak/deprecated keys (DSA, RSA <2048) |
 | `smb-enum.lua` | SMB ports 445/139 (probes via `pontus.smb_shares`; needs `smbclient`) | shares listable over a null/anonymous session (information disclosure) |
+| `unauth-services.lua` | Redis 6379, memcached 11211, Elasticsearch 9200, Docker API 2375 (probes via `pontus.tcp_probe`/`pontus.http_get`) | data/management services answering **without authentication** (F-045) |
+| `smtp-open-relay.lua` | SMTP 25/587 (probes via `pontus.smtp_relay_test`) | an **open mail relay** — accepts an external recipient for relay (F-045, non-disruptive: never sends DATA) |
 | `telnet.lua`, `telnet.py` | TCP/23 | minimal one-protocol examples of the API |
 
 All signatures are clean-room — derived from public well-known-port/protocol
